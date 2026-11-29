@@ -152,7 +152,7 @@ export const registerCompany = async (req: Request, res: Response) => {
     try {
       await db.query(
         `INSERT INTO whatsapp_messages (companyId, phone, messageType, messageBody, status, direction, createdAt, updatedAt)
-         VALUES (?, '+258870740202', 'NEW_COMPANY', ?, 'queued', 'outbound', NOW(), NOW())`,
+         VALUES (?, '+258842724906', 'NEW_COMPANY', ?, 'queued', 'outbound', NOW(), NOW())`,
         { replacements: [company.id, `Nova empresa registada: ${companyName} (plano ${finalPlanSlug}). Aguardando aprovação.`] }
       );
     } catch { /* tabela pode não existir em dev */ }
@@ -284,8 +284,8 @@ export const approveCompany = async (req: Request, res: Response) => {
           {
             replacements: [
               id,
-              admin.getDataValue("phone") || "+258870740202",
-              `Bem-vindo ao Mais Mola! A empresa foi APROVADA. Aceda em /login com o e-mail ${admin.getDataValue("email")}. Contacto: +258 870740202`,
+              admin.getDataValue("phone") || "+258842724906",
+              `Bem-vindo ao Mais Mola! A empresa foi APROVADA. Aceda em /login com o e-mail ${admin.getDataValue("email")}. Contacto: +258 84 272 4906`,
             ],
           }
         );

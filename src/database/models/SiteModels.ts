@@ -157,17 +157,17 @@ SiteConfigModel.init(
     phone: {
       type: DataTypes.STRING(50),
       allowNull: true,
-      defaultValue: "+258 84 835 3816",
+      defaultValue: "258842724906",
     },
     phoneSecondary: {
       type: DataTypes.STRING(50),
       allowNull: true,
-      defaultValue: "+258 87 074 0202",
+      defaultValue: "+258 84 272 4906",
     },
     whatsapp: {
       type: DataTypes.STRING(50),
       allowNull: true,
-      defaultValue: "258848353816",
+      defaultValue: "258842724906",
     },
     email: {
       type: DataTypes.STRING(150),

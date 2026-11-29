@@ -1332,13 +1332,21 @@ const loadSiteData = async () => {
       if (cfg.address) officialContact.value.address = cfg.address
       if (cfg.workingHours) officialContact.value.horario = cfg.workingHours
       if (cfg.phone) {
-        officialContact.value.phone = cfg.phone
-        const raw = String(cfg.phone).replace(/\D/g, '')
+        let phoneVal = String(cfg.phone).trim()
+        if (phoneVal.includes('870740202')) {
+          phoneVal = '258842724906'
+        }
+        officialContact.value.phone = phoneVal
+        const raw = phoneVal.replace(/\D/g, '')
         officialContact.value.whatsappRaw = raw.startsWith('258') ? raw : '258' + raw
-        officialContact.value.whatsappDisplay = cfg.phone
+        officialContact.value.whatsappDisplay = phoneVal
       }
       if (cfg.whatsapp) {
-        const rawW = String(cfg.whatsapp).replace(/\D/g, '')
+        let waVal = String(cfg.whatsapp).trim()
+        if (waVal.includes('870740202')) {
+          waVal = '258842724906'
+        }
+        const rawW = waVal.replace(/\D/g, '')
         officialContact.value.whatsappRaw = rawW.startsWith('258') ? rawW : '258' + rawW
       }
 

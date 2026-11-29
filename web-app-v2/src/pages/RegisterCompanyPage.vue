@@ -109,7 +109,7 @@
     <footer class="rc-footer">
       <div>© {{ year }} Mais Mola — Gestão de Microcrédito</div>
       <div class="rc-footer-contacts">
-        <span>✆ +258 870740202</span>
+        <span>✆ +258 84 272 4906</span>
         <span>📱 +258 8353816</span>
         <span>✉ leonelmatsinhe@gmail.com</span>
         <span>📍 Bairro de Incassane Q.5 Casa 35 Katembe Maputo</span>

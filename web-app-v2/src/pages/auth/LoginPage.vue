@@ -899,7 +899,7 @@ async function handleSubmit() {
 
       // Empresa ainda não aprovada — bloquear entrada no painel
       if (result.user?.companyStatus && result.user.companyStatus !== 'APROVADA') {
-        error.value = 'Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 870740202'
+        error.value = 'Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 84 272 4906'
         authStore.logout()
         return
       }

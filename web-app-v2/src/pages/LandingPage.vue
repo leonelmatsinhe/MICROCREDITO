@@ -294,7 +294,7 @@
           <span class="tag">FAQ</span>
           <h2>Perguntas frequentes</h2>
           <p>Tire suas dúvidas. Se precisar, fale direto no WhatsApp, respondemos em minutos.</p>
-          <a class="btn-dark btn-wa" href="https://wa.me/258870740202" target="_blank" rel="noopener">
+          <a class="btn-dark btn-wa" href="https://wa.me/258842724906" target="_blank" rel="noopener">
             <span class="wa">✆</span> Falar no WhatsApp
           </a>
         </div>
@@ -321,8 +321,8 @@
             </div>
           </div>
           <div class="cta-actions">
-            <a class="btn-emerald btn-lg btn-block" href="https://wa.me/258870740202" target="_blank" rel="noopener">Começar Agora Grátis <span class="arrow">→</span></a>
-            <a class="btn-white btn-lg btn-block" href="https://wa.me/258870740202" target="_blank" rel="noopener">Agendar Demonstração 15min</a>
+            <a class="btn-emerald btn-lg btn-block" href="https://wa.me/258842724906" target="_blank" rel="noopener">Começar Agora Grátis <span class="arrow">→</span></a>
+            <a class="btn-white btn-lg btn-block" href="https://wa.me/258842724906" target="_blank" rel="noopener">Agendar Demonstração 15min</a>
             <small>Integração em 1 dia • Sem cartão de crédito</small>
           </div>
         </div>
@@ -348,10 +348,10 @@
         </div>
         <div>
           <h4>CONTACTOS</h4>
-          <a class="contact-row" :href="'tel:+258870740202'"><span class="c-ico">✆</span> +258 87 074 0202</a>
+          <a class="contact-row" :href="'tel:+258842724906'"><span class="c-ico">✆</span> +258 84 272 4906</a>
           <a class="contact-row" :href="'tel:+2588353816'"><span class="c-ico">📱</span> +258 83 538 16</a>
           <a class="contact-row" :href="'mailto:leonelmatsinhe@gmail.com'"><span class="c-ico">✉</span> leonelmatsinhe@gmail.com</a>
-          <a class="btn-emerald btn-wa-sm" href="https://wa.me/258870740202" target="_blank" rel="noopener">✆ WhatsApp</a>
+          <a class="btn-emerald btn-wa-sm" href="https://wa.me/258842724906" target="_blank" rel="noopener">✆ WhatsApp</a>
         </div>
         <div>
           <h4>PRODUTO</h4>
@@ -370,7 +370,7 @@
     </footer>
 
     <!-- WhatsApp flutuante -->
-    <a class="wa-float" href="https://wa.me/258870740202" target="_blank" rel="noopener" aria-label="WhatsApp">
+    <a class="wa-float" href="https://wa.me/258842724906" target="_blank" rel="noopener" aria-label="WhatsApp">
       <svg viewBox="0 0 24 24" width="28" height="28" fill="#fff">
         <path d="M12.04 2a9.9 9.9 0 0 0-8.4 15.2L2 22l4.9-1.6A9.9 9.9 0 1 0 12.04 2zm5.8 14.1c-.24.68-1.4 1.3-1.94 1.35-.5.05-1.13.07-3.2-.9-2.5-1.17-4.08-4.06-4.2-4.25-.13-.19-1-1.46-.93-2.77.06-1.3.75-1.93 1-2.2.26-.26.55-.32.73-.32h.53c.17 0 .4-.06.62.5.24.6.8 2.07.87 2.22.07.15.11.32.01.51-.1.2-.36.55-.6.8-.11.11-.24.2-.1.44.13.24.6 1.05 1.3 1.7.9.84 1.65 1.12 1.89 1.24.23.12.37.1.51-.06.14-.15.6-.72.76-.97.16-.24.32-.2.54-.12.21.08 1.36.66 1.6.78.23.12.39.18.44.28.05.1.05.6-.19 1.27z"/>
       </svg>
@@ -501,7 +501,7 @@ const faq = [
   { q: 'Vocês ajudam a migrar do Excel?',
     a: 'Sim — a migração inicial dos seus clientes e créditos a partir do Excel é gratuita em todos os planos, e normalmente fica pronta em 1 dia.' },
   { q: 'Como funciona o suporte?',
-    a: 'Direto no WhatsApp (+258 87 074 0202) e chamadas, em português, com pessoas que conhecem a realidade dos microcréditos em Moçambique.' },
+    a: 'Direto no WhatsApp (+258 84 272 4906) e chamadas, em português, com pessoas que conhecem a realidade dos microcréditos em Moçambique.' },
 ]
 </script>
 

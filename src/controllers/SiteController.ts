@@ -32,7 +32,7 @@ const DEFAULT_CONFIG = {
   statSatisfaction: "Valores em MZN",
   statSatisfactionLabel: "Clareza total em Meticais, sem custos ocultos nem surpresas",
   phone: "258842724906",
-  phoneSecondary: "+258 84 835 3816",
+  phoneSecondary: "+258 84 272 4906",
   whatsapp: "258842724906",
   email: "zualofrancisco202@gmail.com",
   address: "Bairro de Incassane, Q. 3, Casa 4, Distrito Municipal Katembe - Cidade de Maputo - Moçambique",
@@ -252,7 +252,7 @@ const DEFAULT_FAQS = [
     category: "Canais",
     question: "Posso fazer o pedido totalmente à distância?",
     answer:
-      "Sim! Pode simular diretamente aqui no site e submeter a sua proposta ou enviar a documentação via WhatsApp para o nosso número oficial (+258 84 835 3816).",
+      "Sim! Pode simular diretamente aqui no site e submeter a sua proposta ou enviar a documentação via WhatsApp para o nosso número oficial (+258 84 272 4906).",
     isActive: true,
     sortOrder: 6,
   },
@@ -303,13 +303,24 @@ export const getPublicSiteContent = async (req: Request, res: Response) => {
         parsedConfig.email = compData.companyEmail;
       }
       if (compData.companyPhone) {
-        parsedConfig.phone = compData.companyPhone;
-        const rawPhone = String(compData.companyPhone).replace(/\D/g, "");
+        let p = String(compData.companyPhone).trim();
+        if (p.includes("870740202")) {
+          p = "258842724906";
+        }
+        parsedConfig.phone = p;
+        const rawPhone = p.replace(/\D/g, "");
         parsedConfig.whatsapp = rawPhone.startsWith("258") ? rawPhone : `258${rawPhone}`;
       }
       if (compData.companyName) {
         parsedConfig.companyName = compData.companyName;
       }
+    }
+
+    if (parsedConfig.phone && String(parsedConfig.phone).includes("870740202")) {
+      parsedConfig.phone = "258842724906";
+    }
+    if (parsedConfig.whatsapp && String(parsedConfig.whatsapp).includes("870740202")) {
+      parsedConfig.whatsapp = "258842724906";
     }
 
     if (typeof parsedConfig.sectionsEnabled === "string") {

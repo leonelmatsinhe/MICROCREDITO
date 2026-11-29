@@ -388,7 +388,7 @@ const loginUser = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
         if (userAny.getDataValue("is_active") === 0) {
             return res.status(200).json({
                 success: false,
-                message: "Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 870740202",
+                message: "Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 84 272 4906",
             });
         }
         // Verificar estado de aprovação da empresa (Super Admin tem companyId NULL e nunca é bloqueado)
@@ -404,7 +404,7 @@ const loginUser = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
             if (companyStatus && companyStatus !== "APROVADA") {
                 return res.status(200).json({
                     success: false,
-                    message: "Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 870740202",
+                    message: "Sua empresa está aguardando aprovação do Super Admin. Contacto: +258 84 272 4906",
                 });
             }
         }

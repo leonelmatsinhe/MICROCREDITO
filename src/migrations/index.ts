@@ -1915,9 +1915,9 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
       statApprovalLabel VARCHAR(100) NULL DEFAULT 'Aprovação Rápida',
       statSatisfaction VARCHAR(50) NULL DEFAULT '98%',
       statSatisfactionLabel VARCHAR(100) NULL DEFAULT 'Taxa de Satisfação',
-      phone VARCHAR(50) NULL DEFAULT '+258 84 835 3816',
-      phoneSecondary VARCHAR(50) NULL DEFAULT '+258 87 074 0202',
-      whatsapp VARCHAR(50) NULL DEFAULT '258848353816',
+      phone VARCHAR(50) NULL DEFAULT '258842724906',
+      phoneSecondary VARCHAR(50) NULL DEFAULT '+258 84 272 4906',
+      whatsapp VARCHAR(50) NULL DEFAULT '258842724906',
       email VARCHAR(150) NULL DEFAULT 'contacto@clackmicrocredito.com',
       address VARCHAR(255) NULL DEFAULT 'Av. 25 de Setembro, Maputo, Moçambique',
       workingHours VARCHAR(150) NULL DEFAULT 'Segunda a Sexta: 08:00 - 17:00 | Sábado: 08:00 - 12:30',
@@ -2065,7 +2065,7 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
           'Simular Crédito', '#simulador', 'Falar no WhatsApp', 'https://wa.me/258848353816?text=Ol%C3%A1!%20Gostaria%20de%20informa%C3%A7%C3%B5es%20sobre%20cr%C3%A9dito%20na%20Clack%20Microcr%C3%A9dito.',
           '+2.500', 'Clientes Atendidos', '+45M MZN', 'Capital Concedido',
           '24 Horas', 'Aprovação Rápida', '98%', 'Taxa de Satisfação',
-          '258842724906', '+258 84 835 3816', '258842724906', 'zualofrancisco202@gmail.com',
+          '258842724906', '+258 84 272 4906', '258842724906', 'zualofrancisco202@gmail.com',
           'Bairro de Incassane, Q. 3, Casa 4, Distrito Municipal Katembe - Cidade de Maputo - Moçambique',
           'Segunda a Sexta: 08:00 - 17:00 | Sábado: 08:00 - 12:30',
           'A Clack Microcrédito, EI é uma entidade moçambicana vocacionada para o fornecimento de soluções financeiras céleres, inclusivas e responsáveis para empreendedores, comerciantes e famílias.',
@@ -2088,7 +2088,8 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
         SET address = 'Bairro de Incassane, Q. 3, Casa 4, Distrito Municipal Katembe - Cidade de Maputo - Moçambique',
             email = 'zualofrancisco202@gmail.com',
             phone = '258842724906',
-            whatsapp = '258842724906'
+            whatsapp = '258842724906',
+            phoneSecondary = '+258 84 272 4906'
         WHERE address LIKE '%Prédio Maryah%' OR email LIKE '%contacto@clackmicrocredito.com%'
       `);
       await db.query(`
@@ -2098,6 +2099,18 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
             sc.email = c.companyEmail,
             sc.phone = c.companyPhone
         WHERE c.companyAddress IS NOT NULL AND c.companyAddress != ''
+      `);
+      await db.query(`
+        UPDATE companies
+        SET companyPhone = '258842724906'
+        WHERE companyPhone LIKE '%870740202%' OR companyPhone LIKE '%87 074 0202%' OR companyPhone IS NULL OR companyPhone = '';
+      `);
+      await db.query(`
+        UPDATE site_configs
+        SET phone = '258842724906',
+            whatsapp = '258842724906',
+            phoneSecondary = '+258 84 272 4906'
+        WHERE phone LIKE '%870740202%' OR whatsapp LIKE '%870740202%' OR phoneSecondary LIKE '%870740202%' OR phone IS NULL OR phone = '';
       `);
     } catch (e) {
       console.warn("[Migration] Aviso sincronizando site_configs:", e);
@@ -2209,7 +2222,7 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
         ),
         (
           1, 'Canais', 'Posso fazer o pedido totalmente à distância?',
-          'Sim! Pode simular diretamente aqui no site e submeter a sua proposta ou enviar a documentação via WhatsApp para o nosso número oficial (+258 84 835 3816).',
+          'Sim! Pode simular diretamente aqui no site e submeter a sua proposta ou enviar a documentação via WhatsApp para o nosso número oficial (+258 84 272 4906).',
           1, 6
         )
       `);

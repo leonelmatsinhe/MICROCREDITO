@@ -92,5 +92,5 @@ O módulo financeiro e regulatório do **Mais Mola** garante controlo rigoroso s
 Para demonstrações, suporte ou contratação do sistema **Mais Mola**, entre em contacto:
 
 - **Responsável Comercial:** Leonel Matsinhe
-- **Telefone / WhatsApp:** 870740202
+- **Telefone / WhatsApp:** +258 84 272 4906
 - **E-mail:** leonelmatsinhe@gmail.com
