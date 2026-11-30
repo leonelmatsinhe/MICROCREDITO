@@ -842,8 +842,7 @@
                   </div>
                 </div>
                 <div class="q-mt-md column q-gutter-xs">
-                  <q-btn dense size="sm" color="positive" icon="chat" label="Falar no WhatsApp (+258 84 272 4906)" no-caps />
-                  <q-btn dense size="sm" outline color="amber-4" icon="lock" label="Aceder ao Sistema" no-caps />
+                  <q-btn dense size="sm" outline color="amber-4" icon="lock" label="Aceder ao Sistema (Login)" no-caps />
                 </div>
               </div>
             </q-card>

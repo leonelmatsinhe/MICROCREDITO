@@ -166,34 +166,12 @@
           </div>
         </div>
 
-        <!-- Cards de Atendimento e Acesso ao Sistema -->
-        <div class="maintenance-cards-grid row justify-center q-gutter-md q-mb-xl full-width" style="max-width: 820px;">
-          <!-- Card Atendimento WhatsApp -->
-          <div class="col-12 col-sm-5 maintenance-card q-pa-md rounded-borders column items-center justify-between">
-            <div class="column items-center q-mb-md text-white">
-              <q-avatar size="48px" color="positive" text-color="white" icon="chat" class="q-mb-sm" />
-              <div class="text-subtitle1 text-weight-bold">Atendimento Urgente</div>
-              <div class="text-caption text-grey-4 text-center q-mt-xs">
-                Precisa de solicitar crédito ou esclarecer dúvidas durante a manutenção?
-              </div>
-            </div>
-            <q-btn
-              unelevated
-              color="positive"
-              text-color="white"
-              icon="chat"
-              label="Falar no WhatsApp Oficial"
-              no-caps
-              class="full-width q-py-xs font-weight-bold"
-              :href="whatsappUrl"
-              target="_blank"
-            />
-          </div>
-
+        <!-- Acesso ao Sistema (apenas para utilizadores com conta / colaboradores) -->
+        <div class="maintenance-cards-grid row justify-center q-mb-xl full-width" style="max-width: 480px;">
           <!-- Card Acesso ao Sistema -->
-          <div class="col-12 col-sm-5 maintenance-card q-pa-md rounded-borders column items-center justify-between">
+          <div class="col-12 maintenance-card q-pa-lg rounded-borders column items-center justify-between">
             <div class="column items-center q-mb-md text-white">
-              <q-avatar size="48px" color="amber-9" text-color="white" icon="lock" class="q-mb-sm" />
+              <q-avatar size="52px" color="amber-9" text-color="white" icon="lock" class="q-mb-sm shadow-2" />
               <div class="text-subtitle1 text-weight-bold">Acesso ao Sistema</div>
               <div class="text-caption text-grey-4 text-center q-mt-xs">
                 Se é colaborador ou cliente com conta ativa, aceda à plataforma normalmente.
@@ -205,26 +183,15 @@
               icon="login"
               label="Aceder ao Sistema (Login)"
               no-caps
-              class="full-width q-py-xs font-weight-bold"
+              class="full-width q-py-sm font-weight-bold"
               :href="systemUrl"
             />
           </div>
         </div>
 
-        <!-- Contactos Rápidos Rodapé -->
-        <div class="maintenance-footer-contacts row justify-center q-gutter-md text-caption text-grey-4">
-          <div class="row items-center q-gutter-xs">
-            <q-icon name="phone" size="14px" color="amber-4" />
-            <span>{{ officialContact.phone || '+258 84 272 4906' }}</span>
-          </div>
-          <div class="row items-center q-gutter-xs">
-            <q-icon name="email" size="14px" color="amber-4" />
-            <span>{{ officialContact.email || 'zualofrancisco202@gmail.com' }}</span>
-          </div>
-          <div class="row items-center q-gutter-xs">
-            <q-icon name="place" size="14px" color="amber-4" />
-            <span>Katembe, Maputo • Moçambique</span>
-          </div>
+        <!-- Rodapé Institucional sem contactos -->
+        <div class="maintenance-footer-copyright text-caption text-grey-5 q-mt-sm">
+          <span>Clack Microcrédito, EI • Todos os direitos reservados</span>
         </div>
       </main>
     </div>
