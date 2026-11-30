@@ -49,6 +49,20 @@
               </q-item-section>
               <q-item-section side><q-icon name="chevron_right" size="18px" color="grey-5" /></q-item-section>
             </q-item>
+            <q-item
+              v-if="authStore.isAdmin"
+              clickable
+              v-ripple
+              class="settings-nav-item"
+              to="/admin/website"
+            >
+              <q-item-section avatar><q-icon name="language" color="primary" size="20px" /></q-item-section>
+              <q-item-section>
+                <q-item-label style="font-size: 13px">Website Institucional</q-item-label>
+                <q-item-label caption style="font-size: 10px">Disponibilidade, manutenção e conteúdos</q-item-label>
+              </q-item-section>
+              <q-item-section side><q-icon name="chevron_right" size="18px" color="grey-5" /></q-item-section>
+            </q-item>
 
             <!-- ADMINISTRAÇÃO DO SISTEMA — Zona de Perigo (só Admin, role 1) -->
             <q-item

@@ -1,0 +1,1 @@
+import{a as o,u as t,b as m}from"./QTabs-rgkTK66n.js";import{V as p}from"./index-FPjrD1Dx.js";const u=p({name:"QTab",props:t,emits:o,setup(s,{slots:a,emit:e}){const{renderTab:r}=m(s,a,e);return()=>r("div")}});export{u as Q};

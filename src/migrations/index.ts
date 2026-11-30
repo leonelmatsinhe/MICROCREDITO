@@ -1935,6 +1935,10 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
       minTerm INT NOT NULL DEFAULT 1,
       maxTerm INT NOT NULL DEFAULT 12,
       sectionsEnabled TEXT NULL,
+      isMaintenance TINYINT(1) NOT NULL DEFAULT 0,
+      maintenanceTitle VARCHAR(255) NULL DEFAULT 'Website Temporariamente Indisponível',
+      maintenanceMessage TEXT NULL,
+      maintenanceUntil DATETIME NULL,
       metaTitle VARCHAR(255) NULL,
       metaDescription TEXT NULL,
       metaKeywords VARCHAR(255) NULL,
@@ -1944,6 +1948,11 @@ const migratePaymentsV2 = async (results: MigrationResult): Promise<void> => {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     results
   );
+
+  await addColumnIfMissing("site_configs", "isMaintenance", "TINYINT(1) NOT NULL DEFAULT 0", results);
+  await addColumnIfMissing("site_configs", "maintenanceTitle", "VARCHAR(255) NULL DEFAULT 'Website Temporariamente Indisponível'", results);
+  await addColumnIfMissing("site_configs", "maintenanceMessage", "TEXT NULL", results);
+  await addColumnIfMissing("site_configs", "maintenanceUntil", "DATETIME NULL", results);
 
   await createTableIfMissing(
     "site_produtos",

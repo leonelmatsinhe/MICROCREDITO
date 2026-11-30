@@ -66,6 +66,11 @@ const DEFAULT_CONFIG = {
     faq: true,
     contact: true,
   }),
+  isMaintenance: false,
+  maintenanceTitle: "Website Temporariamente Indisponível",
+  maintenanceMessage:
+    "Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.",
+  maintenanceUntil: null,
   metaTitle: "Clack Microcrédito, EI | Crédito Rápido e Seguro em Moçambique",
   metaDescription:
     "Soluções de microcrédito pessoal, comercial e empresarial com aprovação em 24h e desembolso via M-Pesa ou banco em Maputo e Moçambique.",
@@ -330,6 +335,22 @@ export const getPublicSiteContent = async (req: Request, res: Response) => {
         parsedConfig.sections = {};
       }
     }
+
+    // Tratar Modo de Manutenção / Indisponibilidade Temporária
+    let isMaintenance = Boolean(parsedConfig.isMaintenance);
+    if (isMaintenance && parsedConfig.maintenanceUntil) {
+      const untilDate = new Date(parsedConfig.maintenanceUntil);
+      if (!isNaN(untilDate.getTime()) && new Date() >= untilDate) {
+        // O período de indisponibilidade programado já terminou
+        isMaintenance = false;
+      }
+    }
+    parsedConfig.isMaintenance = isMaintenance;
+    parsedConfig.maintenanceTitle = parsedConfig.maintenanceTitle || "Website Temporariamente Indisponível";
+    parsedConfig.maintenanceMessage =
+      parsedConfig.maintenanceMessage ||
+      "Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.";
+    parsedConfig.maintenanceUntil = parsedConfig.maintenanceUntil || null;
 
     return res.status(200).json({
       success: true,
@@ -665,5 +686,49 @@ export const deleteAdminLead = async (req: Request, res: Response) => {
     return res.status(200).json({ success: true, message: "Lead eliminado com sucesso." });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err?.message || err });
+  }
+};
+
+export const toggleSiteMaintenance = async (req: Request, res: Response) => {
+  try {
+    const { isMaintenance, maintenanceUntil, maintenanceTitle, maintenanceMessage } = req.body;
+    let config = await SiteConfigModel.findOne({ where: { companyId: 1 } });
+    if (!config) {
+      config = await SiteConfigModel.findOne();
+    }
+
+    const updateData: any = {
+      isMaintenance: Boolean(isMaintenance),
+    };
+    if (maintenanceUntil !== undefined) {
+      updateData.maintenanceUntil = maintenanceUntil ? new Date(maintenanceUntil) : null;
+    }
+    if (maintenanceTitle !== undefined) {
+      updateData.maintenanceTitle = maintenanceTitle;
+    }
+    if (maintenanceMessage !== undefined) {
+      updateData.maintenanceMessage = maintenanceMessage;
+    }
+
+    if (!config) {
+      config = await SiteConfigModel.create({ ...updateData, companyId: 1 });
+    } else {
+      await config.update(updateData);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: isMaintenance
+        ? "Website colocado em modo de manutenção com sucesso!"
+        : "Website colocado online com sucesso!",
+      config,
+    });
+  } catch (err: any) {
+    console.error("[SiteController] toggleSiteMaintenance erro:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Erro ao alterar estado de manutenção do website.",
+      error: err?.message || err,
+    });
   }
 };

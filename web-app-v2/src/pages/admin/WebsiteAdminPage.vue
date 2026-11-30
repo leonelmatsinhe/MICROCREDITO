@@ -43,6 +43,78 @@
       (<strong>clackmicrocredito.com</strong> e rota <strong>/</strong>), sem necessidade de reiniciar o servidor ou tocar em código.
     </q-banner>
 
+    <!-- Card de Disponibilidade e Modo de Manutenção -->
+    <q-card flat bordered class="q-mb-md" :class="config.isMaintenance ? 'bg-amber-1 border-amber-8' : 'bg-green-1 border-green-8'">
+      <div class="q-pa-md row items-center justify-between q-gutter-md">
+        <div class="row items-center q-gutter-md">
+          <q-avatar
+            :color="config.isMaintenance ? 'amber-9' : 'positive'"
+            text-color="white"
+            size="48px"
+            :icon="config.isMaintenance ? 'engineering' : 'public'"
+          />
+          <div>
+            <div class="row items-center q-gutter-sm">
+              <span class="text-subtitle1 text-weight-bold" :class="config.isMaintenance ? 'text-amber-10' : 'text-green-10'">
+                {{ config.isMaintenance ? 'Website Temporariamente Indisponível (Modo Manutenção Ativo)' : 'Website Online e Visível ao Público' }}
+              </span>
+              <q-badge
+                :color="config.isMaintenance ? 'negative' : 'positive'"
+                :label="config.isMaintenance ? 'INDISPONÍVEL' : 'ONLINE'"
+                class="q-px-sm text-weight-bold"
+              />
+            </div>
+            <p class="text-caption text-grey-8 q-mb-none q-mt-xs">
+              <template v-if="config.isMaintenance">
+                O website público (<strong>clackmicrocredito.com</strong>) está temporariamente oculto para os visitantes.
+                <span v-if="config.maintenanceUntil" class="text-weight-bold text-amber-10">
+                  • Previsão de retorno: {{ formatDateTimePT(config.maintenanceUntil) }} ({{ getTimeRemaining(config.maintenanceUntil) }}).
+                </span>
+                <span v-else class="text-weight-bold text-amber-10">
+                  • Indisponível por tempo indeterminado até reabertura manual pelo administrador.
+                </span>
+              </template>
+              <template v-else>
+                O website institucional está totalmente acessível ao público, recebendo simulações e novos pedidos de crédito normalmente.
+              </template>
+            </p>
+          </div>
+        </div>
+
+        <div class="row items-center q-gutter-sm">
+          <q-btn
+            v-if="config.isMaintenance"
+            unelevated
+            color="positive"
+            icon="check_circle"
+            label="Colocar Website Online Imediatamente"
+            :loading="togglingMaintenance"
+            no-caps
+            class="text-weight-bold"
+            @click="setMaintenance(false)"
+          />
+          <q-btn
+            v-else
+            unelevated
+            color="amber-9"
+            icon="pause_circle"
+            label="Colocar Website Indisponível..."
+            no-caps
+            class="text-weight-bold"
+            @click="openMaintenanceDialog"
+          />
+          <q-btn
+            outline
+            color="grey-8"
+            icon="tune"
+            label="Configurar Disponibilidade"
+            no-caps
+            @click="activeTab = 'manutencao'"
+          />
+        </div>
+      </div>
+    </q-card>
+
     <!-- Tabs de Navegação -->
     <q-card flat bordered class="q-mb-md">
       <q-tabs
@@ -60,6 +132,13 @@
         <q-tab name="depoimentos" icon="reviews" label="Depoimentos" :badge="String(testimonials.length)" />
         <q-tab name="faqs" icon="help_outline" label="FAQ (Perguntas)" :badge="String(faqs.length)" />
         <q-tab name="leads" icon="assignment_ind" label="Pedidos & Leads" :badge="leadsCountBadge" />
+        <q-tab
+          name="manutencao"
+          icon="power_settings_new"
+          label="Disponibilidade & Manutenção"
+          :badge="config.isMaintenance ? 'MANUTENÇÃO' : undefined"
+          :badge-color="config.isMaintenance ? 'negative' : undefined"
+        />
       </q-tabs>
     </q-card>
 
@@ -584,7 +663,306 @@
           </q-table>
         </q-card>
       </q-tab-panel>
+
+      <!-- ════════════════════════════════════════════════════════════ -->
+      <!-- TAB 7: DISPONIBILIDADE & MODO DE MANUTENÇÃO                  -->
+      <!-- ════════════════════════════════════════════════════════════ -->
+      <q-tab-panel name="manutencao" class="q-pa-none">
+        <div class="row q-col-gutter-md">
+          <div class="col-12 col-md-7">
+            <q-card flat bordered class="q-pa-md q-mb-md">
+              <div class="row items-center justify-between q-mb-md">
+                <div class="text-subtitle1 text-weight-bold text-primary">
+                  Controlo de Disponibilidade do Website
+                </div>
+                <q-chip
+                  :color="config.isMaintenance ? 'negative' : 'positive'"
+                  text-color="white"
+                  dense
+                  class="text-weight-bold"
+                >
+                  {{ config.isMaintenance ? 'EM MANUTENÇÃO' : 'ONLINE' }}
+                </q-chip>
+              </div>
+
+              <div class="q-pa-md rounded-borders q-mb-md" :class="config.isMaintenance ? 'bg-amber-1 border-amber-6' : 'bg-grey-2'">
+                <q-toggle
+                  v-model="config.isMaintenance"
+                  color="amber-9"
+                  size="lg"
+                  label="Colocar o Website Institucional Indisponível (Modo de Manutenção)"
+                  class="text-weight-medium"
+                />
+                <div class="text-caption text-grey-7 q-pl-xl">
+                  Quando ativo, os visitantes normais são direcionados para uma tela profissional de manutenção e não conseguem ver o conteúdo institucional nem fazer simulações.
+                </div>
+              </div>
+
+              <!-- Período de Indisponibilidade -->
+              <div class="q-mb-md">
+                <div class="text-subtitle2 text-weight-bold q-mb-xs">
+                  Período de Indisponibilidade (Previsão de Término)
+                </div>
+                <div class="text-caption text-grey-6 q-mb-sm">
+                  Escolha um atalho rápido de duração ou selecione data e hora exatas de reabertura automática:
+                </div>
+
+                <!-- Presets Rápidos -->
+                <div class="row q-gutter-xs q-mb-md">
+                  <q-btn
+                    v-for="p in maintenancePresets"
+                    :key="p.value"
+                    dense
+                    no-caps
+                    :outline="selectedPreset !== p.value"
+                    :unelevated="selectedPreset === p.value"
+                    :color="selectedPreset === p.value ? 'primary' : 'grey-8'"
+                    :label="p.label"
+                    class="q-px-sm"
+                    @click="applyPreset(p.value)"
+                  />
+                </div>
+
+                <div class="row q-col-gutter-sm">
+                  <div class="col-12 col-sm-8">
+                    <q-input
+                      v-model="config.maintenanceUntil"
+                      label="Data e Hora Prevista de Retorno (YYYY-MM-DD HH:mm)"
+                      outlined
+                      dense
+                      hint="Deixe vazio para indisponibilidade contínua até desativação manual."
+                    >
+                      <template v-slot:prepend>
+                        <q-icon name="event" class="cursor-pointer">
+                          <q-popup-proxy cover transition-show="scale" transition-hide="scale">
+                            <q-date v-model="config.maintenanceUntil" mask="YYYY-MM-DD HH:mm">
+                              <div class="row items-center justify-end">
+                                <q-btn v-close-popup label="Fechar" color="primary" flat />
+                              </div>
+                            </q-date>
+                          </q-popup-proxy>
+                        </q-icon>
+                      </template>
+                      <template v-slot:append>
+                        <q-icon name="access_time" class="cursor-pointer">
+                          <q-popup-proxy cover transition-show="scale" transition-hide="scale">
+                            <q-time v-model="config.maintenanceUntil" mask="YYYY-MM-DD HH:mm" format24h>
+                              <div class="row items-center justify-end">
+                                <q-btn v-close-popup label="Fechar" color="primary" flat />
+                              </div>
+                            </q-time>
+                          </q-popup-proxy>
+                        </q-icon>
+                        <q-btn
+                          v-if="config.maintenanceUntil"
+                          flat
+                          round
+                          dense
+                          icon="clear"
+                          color="grey-6"
+                          title="Limpar (Sem data de término)"
+                          @click="config.maintenanceUntil = null; selectedPreset = 'indefinite'"
+                        />
+                      </template>
+                    </q-input>
+                  </div>
+                  <div class="col-12 col-sm-4 flex items-center">
+                    <div v-if="config.maintenanceUntil" class="text-caption text-primary text-weight-bold">
+                      {{ getTimeRemaining(config.maintenanceUntil) }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mensagens Personalizadas -->
+              <div class="q-mb-md">
+                <div class="text-subtitle2 text-weight-bold q-mb-xs">
+                  Mensagem Exibida aos Visitantes
+                </div>
+                <div class="q-gutter-sm">
+                  <q-input
+                    v-model="config.maintenanceTitle"
+                    label="Título do Aviso *"
+                    outlined
+                    dense
+                    placeholder="Ex: Website Temporariamente Indisponível"
+                  />
+                  <q-input
+                    v-model="config.maintenanceMessage"
+                    label="Mensagem Explicativa *"
+                    outlined
+                    dense
+                    type="textarea"
+                    rows="3"
+                    placeholder="Ex: Estamos a realizar melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve."
+                  />
+                </div>
+              </div>
+
+              <!-- Botão Salvar -->
+              <div class="row justify-end q-gutter-sm">
+                <q-btn
+                  unelevated
+                  color="positive"
+                  icon="save"
+                  label="Salvar e Aplicar Disponibilidade"
+                  :loading="savingConfig"
+                  no-caps
+                  @click="saveConfig"
+                />
+              </div>
+            </q-card>
+          </div>
+
+          <!-- Coluna Direita: Pré-visualização da Tela de Manutenção -->
+          <div class="col-12 col-md-5">
+            <q-card flat bordered class="q-pa-md bg-grey-1">
+              <div class="text-subtitle2 text-weight-bold text-grey-8 q-mb-sm row items-center justify-between">
+                <span>Pré-visualização do Visitante</span>
+                <q-icon name="smartphone" size="18px" />
+              </div>
+              <div class="preview-maintenance-mockup q-pa-md rounded-borders bg-dark text-white text-center" style="background: #080d1a !important; border-radius: 14px;">
+                <div class="row items-center justify-center q-mb-sm">
+                  <q-avatar size="32px" color="amber-5" text-color="dark" icon="account_balance" class="q-mr-xs" />
+                  <span class="text-weight-bold text-caption text-white">Clack Microcrédito</span>
+                </div>
+                <div class="q-my-sm">
+                  <q-icon name="engineering" size="44px" color="amber-4" />
+                </div>
+                <q-badge color="amber-9" label="MANUTENÇÃO PROGRAMADA" class="q-mb-xs" />
+                <div class="text-subtitle1 text-weight-bold text-white q-mt-xs">
+                  {{ config.maintenanceTitle || 'Website Temporariamente Indisponível' }}
+                </div>
+                <div class="text-caption text-grey-4 q-mt-xs line-height-relaxed" style="font-size: 11px">
+                  {{ config.maintenanceMessage || 'Estamos a realizar melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.' }}
+                </div>
+                <div v-if="config.maintenanceUntil" class="q-mt-sm q-pa-xs rounded-borders" style="background: rgba(255,255,255,0.08);">
+                  <div class="text-caption text-amber-3 text-weight-bold" style="font-size: 10px">
+                    Previsão de Retorno: {{ formatDateTimePT(config.maintenanceUntil) }}
+                  </div>
+                </div>
+                <div class="q-mt-md column q-gutter-xs">
+                  <q-btn dense size="sm" color="positive" icon="chat" label="Falar no WhatsApp (+258 84 272 4906)" no-caps />
+                  <q-btn dense size="sm" outline color="amber-4" icon="lock" label="Aceder ao Sistema" no-caps />
+                </div>
+              </div>
+            </q-card>
+          </div>
+        </div>
+      </q-tab-panel>
     </q-tab-panels>
+
+    <!-- ════════════════════════════════════════════════════════════ -->
+    <!-- DIÁLOGO RÁPIDO DE COLOCAR WEBSITE INDISPONÍVEL                -->
+    <!-- ════════════════════════════════════════════════════════════ -->
+    <q-dialog v-model="maintenanceDialog">
+      <q-card style="min-width: 500px; max-width: 90vw">
+        <q-card-section class="row items-center justify-between bg-amber-1 q-pb-sm">
+          <div class="row items-center q-gutter-sm">
+            <q-avatar color="amber-8" text-color="white" icon="engineering" size="36px" />
+            <div>
+              <div class="text-subtitle1 text-weight-bold text-amber-10">Colocar Website Indisponível</div>
+              <div class="text-caption text-grey-8">Ativar modo de manutenção temporário</div>
+            </div>
+          </div>
+          <q-btn flat round dense icon="close" v-close-popup />
+        </q-card-section>
+
+        <q-card-section class="q-pt-md">
+          <p class="text-body2 text-grey-8 q-mb-md">
+            Ao ativar a manutenção, os visitantes normais verão uma página profissional informando a indisponibilidade. O acesso à administração continua operacional.
+          </p>
+
+          <div class="text-subtitle2 text-weight-bold q-mb-xs">Por quanto tempo deseja manter indisponível?</div>
+          <div class="row q-gutter-xs q-mb-md">
+            <q-btn
+              v-for="p in maintenancePresets"
+              :key="p.value"
+              dense
+              no-caps
+              :outline="quickMaintenanceForm.preset !== p.value"
+              :unelevated="quickMaintenanceForm.preset === p.value"
+              :color="quickMaintenanceForm.preset === p.value ? 'amber-9' : 'grey-8'"
+              :label="p.label"
+              class="q-px-sm"
+              @click="applyPreset(p.value, quickMaintenanceForm)"
+            />
+          </div>
+
+          <q-input
+            v-model="quickMaintenanceForm.until"
+            label="Data/Hora de Retorno Prevista"
+            outlined
+            dense
+            class="q-mb-md"
+            hint="Se preenchida, o website voltará automaticamente ao ar após esta data/hora."
+          >
+            <template v-slot:prepend>
+              <q-icon name="event" class="cursor-pointer">
+                <q-popup-proxy cover transition-show="scale" transition-hide="scale">
+                  <q-date v-model="quickMaintenanceForm.until" mask="YYYY-MM-DD HH:mm">
+                    <div class="row items-center justify-end">
+                      <q-btn v-close-popup label="Fechar" color="primary" flat />
+                    </div>
+                  </q-date>
+                </q-popup-proxy>
+              </q-icon>
+            </template>
+            <template v-slot:append>
+              <q-icon name="access_time" class="cursor-pointer">
+                <q-popup-proxy cover transition-show="scale" transition-hide="scale">
+                  <q-time v-model="quickMaintenanceForm.until" mask="YYYY-MM-DD HH:mm" format24h>
+                    <div class="row items-center justify-end">
+                      <q-btn v-close-popup label="Fechar" color="primary" flat />
+                    </div>
+                  </q-time>
+                </q-popup-proxy>
+              </q-icon>
+              <q-btn
+                v-if="quickMaintenanceForm.until"
+                flat
+                round
+                dense
+                icon="clear"
+                color="grey-6"
+                @click="quickMaintenanceForm.until = null; quickMaintenanceForm.preset = 'indefinite'"
+              />
+            </template>
+          </q-input>
+
+          <q-input
+            v-model="quickMaintenanceForm.title"
+            label="Título do Aviso"
+            outlined
+            dense
+            class="q-mb-sm"
+          />
+
+          <q-input
+            v-model="quickMaintenanceForm.message"
+            label="Mensagem aos Visitantes"
+            outlined
+            dense
+            type="textarea"
+            rows="2"
+          />
+        </q-card-section>
+
+        <q-card-actions align="right" class="q-pa-md bg-grey-1">
+          <q-btn flat label="Cancelar" color="grey-7" v-close-popup no-caps />
+          <q-btn
+            unelevated
+            color="amber-9"
+            icon="pause_circle"
+            label="Confirmar e Colocar Indisponível"
+            :loading="togglingMaintenance"
+            no-caps
+            class="text-weight-bold"
+            @click="confirmQuickMaintenance"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
 
     <!-- ════════════════════════════════════════════════════════════ -->
     <!-- MODAL DE PRODUTO                                             -->
@@ -890,6 +1268,169 @@ const editingFaq = ref({})
 
 const leadDetailModalOpen = ref(false)
 const selectedLead = ref(null)
+
+// ── Estado de Manutenção & Disponibilidade ──
+const togglingMaintenance = ref(false)
+const maintenanceDialog = ref(false)
+const selectedPreset = ref('2h')
+const quickMaintenanceForm = ref({
+  preset: '2h',
+  until: null,
+  title: 'Website Temporariamente Indisponível',
+  message:
+    'Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.'
+})
+
+const maintenancePresets = [
+  { label: '30 min', value: '30m' },
+  { label: '1 hora', value: '1h' },
+  { label: '2 horas', value: '2h' },
+  { label: '4 horas', value: '4h' },
+  { label: '12 horas', value: '12h' },
+  { label: '24 horas', value: '24h' },
+  { label: 'Até amanhã 08h', value: 'tomorrow' },
+  { label: 'Indeterminado', value: 'indefinite' }
+]
+
+const pad2 = (n) => String(n).padStart(2, '0')
+
+const formatDateToInput = (d) => {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+const applyPreset = (presetKey, targetForm = null) => {
+  const form = targetForm || config.value
+  selectedPreset.value = presetKey
+  const now = new Date()
+
+  if (presetKey === '30m') {
+    now.setMinutes(now.getMinutes() + 30)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === '1h') {
+    now.setHours(now.getHours() + 1)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === '2h') {
+    now.setHours(now.getHours() + 2)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === '4h') {
+    now.setHours(now.getHours() + 4)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === '12h') {
+    now.setHours(now.getHours() + 12)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === '24h') {
+    now.setDate(now.getDate() + 1)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === 'tomorrow') {
+    now.setDate(now.getDate() + 1)
+    now.setHours(8, 0, 0, 0)
+    form.maintenanceUntil = formatDateToInput(now)
+  } else if (presetKey === 'indefinite') {
+    form.maintenanceUntil = null
+  }
+}
+
+const formatDateTimePT = (dateStr) => {
+  if (!dateStr) return 'Não definida'
+  try {
+    const d = new Date(dateStr)
+    if (isNaN(d.getTime())) return String(dateStr)
+    return d.toLocaleString('pt-MZ', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  } catch {
+    return String(dateStr)
+  }
+}
+
+const getTimeRemaining = (dateStr) => {
+  if (!dateStr) return ''
+  try {
+    const diff = new Date(dateStr).getTime() - Date.now()
+    if (diff <= 0) return 'Prazo expirado'
+    const totalMinutes = Math.floor(diff / (1000 * 60))
+    const hours = Math.floor(totalMinutes / 60)
+    const minutes = totalMinutes % 60
+    if (hours > 24) {
+      const days = Math.floor(hours / 24)
+      return `restam ${days}d ${hours % 24}h`
+    }
+    if (hours > 0) return `restam ${hours}h ${minutes}m`
+    return `restam ${minutes}m`
+  } catch {
+    return ''
+  }
+}
+
+const setMaintenance = async (active, customData = {}) => {
+  togglingMaintenance.value = true
+  try {
+    const payload = {
+      isMaintenance: active,
+      maintenanceUntil: active
+        ? customData.maintenanceUntil !== undefined
+          ? customData.maintenanceUntil
+          : config.value.maintenanceUntil
+        : null,
+      maintenanceTitle:
+        customData.maintenanceTitle || config.value.maintenanceTitle || 'Website Temporariamente Indisponível',
+      maintenanceMessage:
+        customData.maintenanceMessage ||
+        config.value.maintenanceMessage ||
+        'Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.'
+    }
+    const res = await api.post('/api/admin/site/maintenance', payload)
+    if (res.data.success) {
+      config.value.isMaintenance = active
+      if (active) {
+        config.value.maintenanceUntil = payload.maintenanceUntil
+        config.value.maintenanceTitle = payload.maintenanceTitle
+        config.value.maintenanceMessage = payload.maintenanceMessage
+      }
+      $q.notify({
+        type: active ? 'warning' : 'positive',
+        message: active
+          ? 'Website colocado em Modo de Manutenção com sucesso!'
+          : 'Website colocado Online e visível ao público com sucesso!',
+        position: 'top',
+        timeout: 4000
+      })
+    }
+  } catch (err) {
+    $q.notify({
+      type: 'negative',
+      message: 'Erro ao alterar estado de disponibilidade do website.'
+    })
+  } finally {
+    togglingMaintenance.value = false
+  }
+}
+
+const openMaintenanceDialog = () => {
+  quickMaintenanceForm.value = {
+    preset: '2h',
+    until: null,
+    title: config.value.maintenanceTitle || 'Website Temporariamente Indisponível',
+    message:
+      config.value.maintenanceMessage ||
+      'Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.'
+  }
+  applyPreset('2h', quickMaintenanceForm.value)
+  maintenanceDialog.value = true
+}
+
+const confirmQuickMaintenance = async () => {
+  await setMaintenance(true, {
+    maintenanceUntil: quickMaintenanceForm.value.until,
+    maintenanceTitle: quickMaintenanceForm.value.title,
+    maintenanceMessage: quickMaintenanceForm.value.message
+  })
+  maintenanceDialog.value = false
+}
 
 const cleanPhone = (phone) => {
   if (!phone) return ''

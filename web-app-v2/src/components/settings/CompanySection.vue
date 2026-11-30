@@ -122,9 +122,22 @@
                 </q-input>
               </div>
               <div class="col-12 col-sm-6">
-                <q-input v-model="form.companyWebsite" dense outlined label="Website" input-style="font-size: 13px">
+                <q-input v-model="form.companyWebsite" dense outlined label="Website Institucional" input-style="font-size: 13px">
                   <template v-slot:prepend>
                     <q-icon name="language" size="16px" color="grey-5" />
+                  </template>
+                  <template v-slot:after>
+                    <q-btn
+                      v-if="authStore.isAdmin"
+                      round
+                      dense
+                      flat
+                      color="primary"
+                      icon="tune"
+                      to="/admin/website"
+                    >
+                      <q-tooltip>Gerir disponibilidade, modo de manutenção e conteúdos do website</q-tooltip>
+                    </q-btn>
                   </template>
                 </q-input>
               </div>

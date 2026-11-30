@@ -45,6 +45,10 @@ export class SiteConfigModel extends Model {
   public minTerm!: number;
   public maxTerm!: number;
   public sectionsEnabled!: string;
+  public isMaintenance!: boolean;
+  public maintenanceTitle!: string;
+  public maintenanceMessage!: string;
+  public maintenanceUntil!: Date | string | null;
   public metaTitle!: string;
   public metaDescription!: string;
   public metaKeywords!: string;
@@ -258,6 +262,26 @@ SiteConfigModel.init(
         faq: true,
         contact: true,
       }),
+    },
+    isMaintenance: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    maintenanceTitle: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      defaultValue: "Website Temporariamente Indisponível",
+    },
+    maintenanceMessage: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue:
+        "Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.",
+    },
+    maintenanceUntil: {
+      type: DataTypes.DATE,
+      allowNull: true,
     },
     metaTitle: {
       type: DataTypes.STRING(255),

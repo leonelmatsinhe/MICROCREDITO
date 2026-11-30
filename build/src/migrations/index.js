@@ -1636,6 +1636,10 @@ const migratePaymentsV2 = (results) => __awaiter(void 0, void 0, void 0, functio
       minTerm INT NOT NULL DEFAULT 1,
       maxTerm INT NOT NULL DEFAULT 12,
       sectionsEnabled TEXT NULL,
+      isMaintenance TINYINT(1) NOT NULL DEFAULT 0,
+      maintenanceTitle VARCHAR(255) NULL DEFAULT 'Website Temporariamente Indisponível',
+      maintenanceMessage TEXT NULL,
+      maintenanceUntil DATETIME NULL,
       metaTitle VARCHAR(255) NULL,
       metaDescription TEXT NULL,
       metaKeywords VARCHAR(255) NULL,
@@ -1643,6 +1647,10 @@ const migratePaymentsV2 = (results) => __awaiter(void 0, void 0, void 0, functio
       updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX idx_site_config_comp (companyId)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`, results);
+    yield addColumnIfMissing("site_configs", "isMaintenance", "TINYINT(1) NOT NULL DEFAULT 0", results);
+    yield addColumnIfMissing("site_configs", "maintenanceTitle", "VARCHAR(255) NULL DEFAULT 'Website Temporariamente Indisponível'", results);
+    yield addColumnIfMissing("site_configs", "maintenanceMessage", "TEXT NULL", results);
+    yield addColumnIfMissing("site_configs", "maintenanceUntil", "DATETIME NULL", results);
     yield createTableIfMissing("site_produtos", `CREATE TABLE IF NOT EXISTS site_produtos (
       id INT AUTO_INCREMENT PRIMARY KEY,
       companyId INT NOT NULL DEFAULT 1,

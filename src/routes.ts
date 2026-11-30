@@ -828,6 +828,7 @@ import {
   getAdminLeads,
   updateAdminLead,
   deleteAdminLead,
+  toggleSiteMaintenance,
 } from "./controllers/SiteController";
 
 
@@ -835,6 +836,7 @@ import {
 // Rotas administrativas dinâmicas (Gestão do Conteúdo)
 routes.get("/api/admin/site/content", isStaff, getAdminSiteContent);
 routes.put("/api/admin/site/config", isAdmin, updateAdminSiteConfig);
+routes.post("/api/admin/site/maintenance", isAdmin, toggleSiteMaintenance);
 
 routes.post("/api/admin/site/products", isAdmin, createAdminProduct);
 routes.put("/api/admin/site/products/:id", isAdmin, updateAdminProduct);

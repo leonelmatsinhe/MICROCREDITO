@@ -1,9 +1,241 @@
 <template>
   <div class="clack-website">
     <!-- ══════════════════════════════════════════════════════════════ -->
-    <!-- 1. TOP BAR ÚNICA                                               -->
+    <!-- BANNER PREVIEW PARA ADMINISTRADOR (QUANDO EM MANUTENÇÃO)       -->
     <!-- ══════════════════════════════════════════════════════════════ -->
-    <header class="site-header" :class="{ 'scrolled': isScrolled }">
+    <div
+      v-if="isMaintenanceMode && previewFullSite"
+      class="admin-maintenance-banner bg-negative text-white q-py-sm q-px-md row items-center justify-between shadow-3"
+    >
+      <div class="row items-center q-gutter-sm">
+        <q-icon name="warning" size="20px" color="amber-3" />
+        <span class="text-weight-bold text-caption">
+          Website em Modo Manutenção (Pré-visualização de Admin Ativa)
+        </span>
+        <span class="text-caption text-grey-3 gt-sm">
+          — O público geral visualiza a tela de indisponibilidade programada.
+        </span>
+      </div>
+      <div class="row items-center q-gutter-xs">
+        <q-btn
+          flat
+          dense
+          color="white"
+          icon="visibility_off"
+          label="Ver Tela de Manutenção"
+          no-caps
+          size="sm"
+          class="q-px-sm"
+          @click="previewFullSite = false"
+        />
+        <q-btn
+          outline
+          dense
+          color="amber-3"
+          icon="settings"
+          label="Gerir no Painel Admin"
+          no-caps
+          size="sm"
+          to="/admin/website"
+          class="q-px-sm"
+        />
+      </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════ -->
+    <!-- TELA DEDICADA DE INDISPONIBILIDADE / MANUTENÇÃO PROGRAMADA     -->
+    <!-- ══════════════════════════════════════════════════════════════ -->
+    <div v-if="isMaintenanceMode && !previewFullSite" class="maintenance-screen">
+      <!-- Header da Tela de Manutenção -->
+      <header class="maintenance-header">
+        <div class="container row items-center justify-between q-py-md q-px-md">
+          <div class="brand-link row items-center no-wrap">
+            <div class="brand-logo-badge">
+              <q-icon name="account_balance" size="26px" color="white" />
+            </div>
+            <div class="brand-info q-ml-sm">
+              <span class="brand-title text-white">Clack Microcrédito</span>
+              <span class="brand-subtitle text-grey-4">Entidade Individual • Moçambique</span>
+            </div>
+          </div>
+
+          <div class="row items-center q-gutter-sm">
+            <q-btn
+              outline
+              color="amber-5"
+              text-color="white"
+              no-caps
+              dense
+              class="q-px-md system-login-btn"
+              :href="systemUrl"
+              icon="lock"
+              label="Aceder ao Sistema"
+            />
+          </div>
+        </div>
+      </header>
+
+      <!-- Banner Informativo para Administrador logado -->
+      <div
+        v-if="authStore.isAdmin"
+        class="admin-notice-bar bg-amber-10 text-dark q-py-xs q-px-md row items-center justify-between"
+      >
+        <div class="row items-center q-gutter-xs text-caption text-weight-medium">
+          <q-icon name="admin_panel_settings" size="18px" />
+          <span>Sessão de Administrador ativa: o website público está atualmente indisponível para visitantes.</span>
+        </div>
+        <div class="row items-center q-gutter-xs">
+          <q-btn
+            flat
+            dense
+            size="xs"
+            color="dark"
+            icon="visibility"
+            label="Pré-visualizar Website Completo"
+            no-caps
+            class="text-weight-bold"
+            @click="previewFullSite = true"
+          />
+          <q-btn
+            flat
+            dense
+            size="xs"
+            color="dark"
+            icon="tune"
+            label="Definições no Painel"
+            no-caps
+            to="/admin/website"
+          />
+        </div>
+      </div>
+
+      <!-- Corpo da Tela de Manutenção -->
+      <main class="maintenance-body container q-px-md q-py-xl column items-center text-center">
+        <!-- Ícone Animado / Badge de Estado -->
+        <div class="maintenance-icon-wrapper q-mb-md">
+          <div class="maintenance-icon-glow"></div>
+          <q-icon name="engineering" size="64px" color="amber-5" />
+        </div>
+
+        <div class="maintenance-badge q-mb-md row items-center q-gutter-xs">
+          <q-icon name="build_circle" size="16px" color="amber-4" />
+          <span class="text-caption text-weight-bold text-uppercase text-amber-3">
+            Manutenção & Atualização Programada
+          </span>
+        </div>
+
+        <!-- Título Principal -->
+        <h1 class="maintenance-title text-white q-mt-none q-mb-md">
+          {{ maintenanceConfig.title || 'Website Temporariamente Indisponível' }}
+        </h1>
+
+        <!-- Mensagem de Manutenção -->
+        <p class="maintenance-desc text-grey-3 q-mx-auto q-mb-xl">
+          {{ maintenanceConfig.message || 'Estamos a realizar melhorias na nossa plataforma online para melhor lhe servir. Estaremos de volta em breve.' }}
+        </p>
+
+        <!-- Contador Decrescente em Tempo Real -->
+        <div v-if="hasCountdown" class="countdown-card q-pa-lg rounded-borders q-mb-xl">
+          <div class="text-caption text-uppercase text-amber-4 text-weight-bold q-mb-md row items-center justify-center q-gutter-xs">
+            <q-icon name="schedule" size="16px" />
+            <span>Previsão de Retorno Online</span>
+          </div>
+          <div class="countdown-timer row justify-center items-center q-gutter-sm q-gutter-sm-md">
+            <div class="countdown-box">
+              <span class="countdown-val">{{ countdown.days }}</span>
+              <span class="countdown-lbl">Dias</span>
+            </div>
+            <span class="countdown-sep">:</span>
+            <div class="countdown-box">
+              <span class="countdown-val">{{ countdown.hours }}</span>
+              <span class="countdown-lbl">Horas</span>
+            </div>
+            <span class="countdown-sep">:</span>
+            <div class="countdown-box">
+              <span class="countdown-val">{{ countdown.minutes }}</span>
+              <span class="countdown-lbl">Minutos</span>
+            </div>
+            <span class="countdown-sep">:</span>
+            <div class="countdown-box">
+              <span class="countdown-val">{{ countdown.seconds }}</span>
+              <span class="countdown-lbl">Segundos</span>
+            </div>
+          </div>
+          <div v-if="maintenanceReturnText" class="text-caption text-grey-4 q-mt-md">
+            {{ maintenanceReturnText }}
+          </div>
+        </div>
+
+        <!-- Cards de Atendimento e Acesso ao Sistema -->
+        <div class="maintenance-cards-grid row justify-center q-gutter-md q-mb-xl full-width" style="max-width: 820px;">
+          <!-- Card Atendimento WhatsApp -->
+          <div class="col-12 col-sm-5 maintenance-card q-pa-md rounded-borders column items-center justify-between">
+            <div class="column items-center q-mb-md text-white">
+              <q-avatar size="48px" color="positive" text-color="white" icon="chat" class="q-mb-sm" />
+              <div class="text-subtitle1 text-weight-bold">Atendimento Urgente</div>
+              <div class="text-caption text-grey-4 text-center q-mt-xs">
+                Precisa de solicitar crédito ou esclarecer dúvidas durante a manutenção?
+              </div>
+            </div>
+            <q-btn
+              unelevated
+              color="positive"
+              text-color="white"
+              icon="chat"
+              label="Falar no WhatsApp Oficial"
+              no-caps
+              class="full-width q-py-xs font-weight-bold"
+              :href="whatsappUrl"
+              target="_blank"
+            />
+          </div>
+
+          <!-- Card Acesso ao Sistema -->
+          <div class="col-12 col-sm-5 maintenance-card q-pa-md rounded-borders column items-center justify-between">
+            <div class="column items-center q-mb-md text-white">
+              <q-avatar size="48px" color="amber-9" text-color="white" icon="lock" class="q-mb-sm" />
+              <div class="text-subtitle1 text-weight-bold">Acesso ao Sistema</div>
+              <div class="text-caption text-grey-4 text-center q-mt-xs">
+                Se é colaborador ou cliente com conta ativa, aceda à plataforma normalmente.
+              </div>
+            </div>
+            <q-btn
+              outline
+              color="amber-4"
+              icon="login"
+              label="Aceder ao Sistema (Login)"
+              no-caps
+              class="full-width q-py-xs font-weight-bold"
+              :href="systemUrl"
+            />
+          </div>
+        </div>
+
+        <!-- Contactos Rápidos Rodapé -->
+        <div class="maintenance-footer-contacts row justify-center q-gutter-md text-caption text-grey-4">
+          <div class="row items-center q-gutter-xs">
+            <q-icon name="phone" size="14px" color="amber-4" />
+            <span>{{ officialContact.phone || '+258 84 272 4906' }}</span>
+          </div>
+          <div class="row items-center q-gutter-xs">
+            <q-icon name="email" size="14px" color="amber-4" />
+            <span>{{ officialContact.email || 'zualofrancisco202@gmail.com' }}</span>
+          </div>
+          <div class="row items-center q-gutter-xs">
+            <q-icon name="place" size="14px" color="amber-4" />
+            <span>Katembe, Maputo • Moçambique</span>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════ -->
+    <!-- WEBSITE COMPLETO QUANDO ONLINE OU EM PREVIEW                   -->
+    <!-- ══════════════════════════════════════════════════════════════ -->
+    <div v-else class="website-live-wrapper">
+      <!-- 1. TOP BAR ÚNICA                                               -->
+      <!-- ══════════════════════════════════════════════════════════════ -->
+      <header class="site-header" :class="{ 'scrolled': isScrolled }">
       <div class="top-bar">
         <div class="container row items-center justify-between text-caption text-grey-4">
           <div class="row items-center q-gutter-md">
@@ -1005,15 +1237,80 @@
     <!-- APENAS 1 BOTÃO FLUTUANTE DE WHATSAPP (CANTO INFERIOR DIREITO)  -->
     <!-- ══════════════════════════════════════════════════════════════ -->
     <a :href="whatsappUrl" target="_blank" class="floating-whatsapp-btn" title="Falar no WhatsApp Oficial">
-      <q-icon name="chat" size="30px" color="white" />
-    </a>
+        <q-icon name="chat" size="30px" color="white" />
+      </a>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useQuasar } from 'quasar'
+import { useAuthStore } from '@/stores/auth'
 import axios from 'axios'
+
+const authStore = useAuthStore()
+
+// ESTADO DE DISPONIBILIDADE E MODO DE MANUTENÇÃO PROGRAMADA
+const isMaintenanceMode = ref(false)
+const previewFullSite = ref(false)
+const maintenanceConfig = ref({
+  title: 'Website Temporariamente Indisponível',
+  message: 'Estamos a realizar melhorias na nossa plataforma online para melhor lhe servir. Estaremos de volta em breve.',
+  until: null
+})
+const countdown = ref({
+  days: '00',
+  hours: '00',
+  minutes: '00',
+  seconds: '00'
+})
+let countdownInterval = null
+
+const hasCountdown = computed(() => {
+  return !!maintenanceConfig.value.until && new Date(maintenanceConfig.value.until).getTime() > Date.now()
+})
+
+const maintenanceReturnText = computed(() => {
+  if (!maintenanceConfig.value.until) return null
+  const d = new Date(maintenanceConfig.value.until)
+  if (isNaN(d.getTime())) return null
+  return 'Previsão de conclusão: ' + d.toLocaleString('pt-MZ', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+})
+
+const updateCountdown = () => {
+  if (!maintenanceConfig.value.until) return
+  const diff = new Date(maintenanceConfig.value.until).getTime() - Date.now()
+  if (diff <= 0) {
+    countdown.value = { days: '00', hours: '00', minutes: '00', seconds: '00' }
+    if (countdownInterval) clearInterval(countdownInterval)
+    loadSiteData()
+    return
+  }
+  const d = Math.floor(diff / (1000 * 60 * 60 * 24))
+  const h = Math.floor((diff / (1000 * 60 * 60)) % 24)
+  const m = Math.floor((diff / (1000 * 60)) % 60)
+  const s = Math.floor((diff / 1000) % 60)
+  countdown.value = {
+    days: String(d).padStart(2, '0'),
+    hours: String(h).padStart(2, '0'),
+    minutes: String(m).padStart(2, '0'),
+    seconds: String(s).padStart(2, '0')
+  }
+}
+
+const startCountdown = () => {
+  if (countdownInterval) clearInterval(countdownInterval)
+  updateCountdown()
+  countdownInterval = setInterval(updateCountdown, 1000)
+}
 
 const $q = useQuasar()
 const isScrolled = ref(false)
@@ -1328,6 +1625,17 @@ const loadSiteData = async () => {
     const res = await axios.get('/api/public/site/content')
     if (res.data?.success) {
       const cfg = res.data.config || {}
+      isMaintenanceMode.value = Boolean(cfg.isMaintenance)
+      maintenanceConfig.value = {
+        title: cfg.maintenanceTitle || 'Website Temporariamente Indisponível',
+        message: cfg.maintenanceMessage || 'Estamos a realizar trabalhos de manutenção e melhorias na nossa plataforma para melhor lhe servir. Estaremos de volta em breve.',
+        until: cfg.maintenanceUntil || null
+      }
+      if (isMaintenanceMode.value && maintenanceConfig.value.until) {
+        startCountdown()
+      } else if (countdownInterval) {
+        clearInterval(countdownInterval)
+      }
       if (cfg.email) officialContact.value.email = cfg.email
       if (cfg.address) officialContact.value.address = cfg.address
       if (cfg.workingHours) officialContact.value.horario = cfg.workingHours
@@ -1373,11 +1681,122 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (countdownInterval) clearInterval(countdownInterval)
   window.removeEventListener('scroll', handleScroll)
 })
 </script>
 
 <style scoped>
+/* ── ESTILOS MODO DE MANUTENÇÃO PROGRAMADA ── */
+.admin-maintenance-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10000;
+}
+.maintenance-screen {
+  min-height: 100vh;
+  background: linear-gradient(135deg, #0b1f3a 0%, #0d284e 50%, #14325a 100%);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+.maintenance-header {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: rgba(11, 31, 58, 0.85);
+  backdrop-filter: blur(8px);
+}
+.maintenance-body {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+}
+.maintenance-icon-wrapper {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+.maintenance-icon-glow {
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.25) 0%, transparent 70%);
+  animation: pulse-glow 3s infinite ease-in-out;
+}
+@keyframes pulse-glow {
+  0%, 100% { transform: scale(0.95); opacity: 0.5; }
+  50% { transform: scale(1.15); opacity: 0.9; }
+}
+.maintenance-badge {
+  display: inline-flex;
+  padding: 6px 14px;
+  border-radius: 20px;
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.maintenance-title {
+  font-size: clamp(26px, 4vw, 42px);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  max-width: 780px;
+}
+.maintenance-desc {
+  font-size: clamp(15px, 2vw, 18px);
+  line-height: 1.6;
+  max-width: 650px;
+}
+.countdown-card {
+  background: rgba(20, 50, 90, 0.6);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  backdrop-filter: blur(10px);
+  max-width: 580px;
+  width: 100%;
+}
+.countdown-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: #0b1f3a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 10px 16px;
+  min-width: 68px;
+}
+.countdown-val {
+  font-size: 28px;
+  font-weight: 800;
+  color: #fbbf24;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.countdown-lbl {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: #94a3b8;
+  letter-spacing: 0.05em;
+  margin-top: 4px;
+}
+.countdown-sep {
+  font-size: 24px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+.maintenance-card {
+  background: rgba(20, 50, 90, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+.maintenance-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
 /* ── PALETA INSTITUCIONAL CLACK MICROCRÉDITO ── */
 .bg-navy-dark {
   background-color: #0b1f3a !important;

@@ -556,6 +556,7 @@ const SiteController_2 = require("./controllers/SiteController");
 // Rotas administrativas dinâmicas (Gestão do Conteúdo)
 routes.get("/api/admin/site/content", roles_1.isStaff, SiteController_2.getAdminSiteContent);
 routes.put("/api/admin/site/config", roles_1.isAdmin, SiteController_2.updateAdminSiteConfig);
+routes.post("/api/admin/site/maintenance", roles_1.isAdmin, SiteController_2.toggleSiteMaintenance);
 routes.post("/api/admin/site/products", roles_1.isAdmin, SiteController_2.createAdminProduct);
 routes.put("/api/admin/site/products/:id", roles_1.isAdmin, SiteController_2.updateAdminProduct);
 routes.delete("/api/admin/site/products/:id", roles_1.isAdmin, SiteController_2.deleteAdminProduct);
