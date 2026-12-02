@@ -509,7 +509,7 @@ const viewerOpen = ref(false)
 const viewerRecibo = ref(null)
 const reverseOpen = ref(false)
 const pagamentoParaEstornar = ref(null)
-const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+const canReverse = computed(() => authStore.isAdmin || [0, 1, 2].includes(Number(authStore.userRole)))
 const isReversed = (p) => String(p?.status || 'CONFIRMED').toUpperCase() === 'REVERSED'
 function abrirEstorno(pagamento) {
   pagamentoParaEstornar.value = {

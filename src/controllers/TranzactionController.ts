@@ -1314,9 +1314,18 @@ const addTranzaction = async (req: Request, res: Response) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const reverseTranzaction = async (req: Request, res: Response) => {
-  const decoded = decodeJwt(req);
-  const userRole = Number(decoded.userRole);
-  if (userRole !== 0 && userRole !== 1) {
+  // O JWT só carrega `id`; resolve-se o actor completo na BD (role, companyId, name).
+  const actor = await actorFromRequest(req);
+  if (!actor.id) {
+    return res.status(401).json({
+      success: false,
+      code: "UNAUTHORIZED",
+      message: "Sessão inválida. Volte a iniciar sessão.",
+    });
+  }
+  const userRole = actor.role !== null ? Number(actor.role) : -1;
+  // Permite SuperAdmin (0), Administrador (1) e Gestor Principal/Admin (2) — alinhado com middleware isAdmin
+  if (![0, 1, 2].includes(userRole)) {
     return res.status(403).json({
       success: false,
       code: "FORBIDDEN",
@@ -1347,8 +1356,8 @@ const reverseTranzaction = async (req: Request, res: Response) => {
       }
 
       const txCompanyId = Number(tranzaction.getDataValue("companyId"));
-      // Isolamento multi-empresa: Admin (role 1) só pode estornar pagamentos da sua própria empresa
-      if (userRole === 1 && decoded.companyId && Number(decoded.companyId) !== txCompanyId) {
+      // Isolamento multi-empresa: Admin/Gestor Principal só pode estornar pagamentos da sua própria empresa
+      if (userRole !== 0 && actor.companyId && Number(actor.companyId) !== txCompanyId) {
         throw {
           http: 403,
           payload: { success: false, code: "FORBIDDEN_TENANT", message: "Sem permissão para estornar pagamentos de outra instituição." },
@@ -1465,7 +1474,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
       await tranzaction.update(
         {
           status: "REVERSED",
-          reversed_by: Number(decoded.id) || null,
+          reversed_by: Number(actor.id) || null,
           reversed_at: reversedAt,
           reversal_reason: reason,
           active_ref: null,
@@ -1532,7 +1541,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
                 loanId,
                 amortisationId: targetAmortId,
                 debtAmount,
-                updatedBy: `Estorno por admin #${decoded.id}`,
+                updatedBy: `Estorno por ${actor.name || `admin #${actor.id}`}`,
                 dateInserted: new Date().toISOString().slice(0, 10),
               },
               { transaction: t }
@@ -1635,7 +1644,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
             accountId: originalBankAccountId,
             amount: totalAmountVal,
             description: `Estorno do pagamento #${id} (Conta #${accountNumber}) — ${reason}`,
-            userId: Number(decoded.id) || null,
+            userId: Number(actor.id) || null,
             referenceType: "tranzactions",
             referenceId: Number(id),
             transaction: t,
@@ -1647,7 +1656,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         }
         await AuditLogModel.create(
           {
-            user_id: Number(decoded.id) || null,
+            user_id: Number(actor.id) || null,
             company_id: txCompanyId,
             ip: clientIpOf(req),
             action: "BANK_ACCOUNT_DEBIT",
@@ -1663,7 +1672,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
       // 14. Auditoria append-only
       await AuditLogModel.create(
         {
-          user_id: Number(decoded.id) || null,
+          user_id: Number(actor.id) || null,
           company_id: txCompanyId,
           ip: clientIpOf(req),
           action: "PAYMENT_REVERSE",
@@ -1730,7 +1739,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
       if (result.amountReversed > 0) {
         await registerMovement({
           companyId: result.companyId,
-          userId: Number(decoded.id) || null,
+          userId: Number(actor.id) || null,
           type: "SAIDA",
           category: "ESTORNO",
           amount: result.amountReversed,
@@ -1766,7 +1775,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         paymentMethod: result.treasuryMethod,
         bankAccountId: result.bankAccountId,
         reason,
-        userId: Number(decoded.id) || undefined,
+        userId: Number(actor.id) || undefined,
       });
     } catch (ledgerError: any) {
       console.error("[GeneralLedger] Falha ao lançar partidas dobradas de estorno:", ledgerError?.message || ledgerError);

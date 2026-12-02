@@ -600,8 +600,8 @@ const $q = useQuasar()
 const authStore = useAuthStore()
 const companyStore = useCompanyStore()
 
-// Permissão de estorno: Administrador (role 1) ou SuperAdmin (role 0)
-const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+// Permissão de estorno: SuperAdmin (0), Administrador (1) ou Gestor Principal/Admin (2)
+const canReverse = computed(() => authStore.isAdmin || [0, 1, 2].includes(Number(authStore.userRole)))
 
 // ─── Estados ───
 const loading = ref(false)

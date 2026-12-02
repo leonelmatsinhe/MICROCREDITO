@@ -182,7 +182,7 @@ const loansStore = useLoansStore()
 const customerStore = useCustomerStore()
 const $q = useQuasar()
 
-const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+const canReverse = computed(() => authStore.isAdmin || [0, 1, 2].includes(Number(authStore.userRole)))
 const reverseOpen = ref(false)
 const paymentToReverse = ref(null)
 

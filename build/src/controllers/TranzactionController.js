@@ -1169,9 +1169,18 @@ exports.addTranzaction = addTranzaction;
 // ─────────────────────────────────────────────────────────────────────────────
 const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     var _h, _j;
-    const decoded = decodeJwt(req);
-    const userRole = Number(decoded.userRole);
-    if (userRole !== 0 && userRole !== 1) {
+    // O JWT só carrega `id`; resolve-se o actor completo na BD (role, companyId, name).
+    const actor = yield (0, requestActor_1.actorFromRequest)(req);
+    if (!actor.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHORIZED",
+            message: "Sessão inválida. Volte a iniciar sessão.",
+        });
+    }
+    const userRole = actor.role !== null ? Number(actor.role) : -1;
+    // Permite SuperAdmin (0), Administrador (1) e Gestor Principal/Admin (2) — alinhado com middleware isAdmin
+    if (![0, 1, 2].includes(userRole)) {
         return res.status(403).json({
             success: false,
             code: "FORBIDDEN",
@@ -1199,8 +1208,8 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                 throw { http: 404, payload: { success: false, message: "Pagamento não encontrado." } };
             }
             const txCompanyId = Number(tranzaction.getDataValue("companyId"));
-            // Isolamento multi-empresa: Admin (role 1) só pode estornar pagamentos da sua própria empresa
-            if (userRole === 1 && decoded.companyId && Number(decoded.companyId) !== txCompanyId) {
+            // Isolamento multi-empresa: Admin/Gestor Principal só pode estornar pagamentos da sua própria empresa
+            if (userRole !== 0 && actor.companyId && Number(actor.companyId) !== txCompanyId) {
                 throw {
                     http: 403,
                     payload: { success: false, code: "FORBIDDEN_TENANT", message: "Sem permissão para estornar pagamentos de outra instituição." },
@@ -1313,7 +1322,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
             // 5. Transacção → REVERSED + active_ref = NULL (liberta a referência para o cliente certo)
             yield tranzaction.update({
                 status: "REVERSED",
-                reversed_by: Number(decoded.id) || null,
+                reversed_by: Number(actor.id) || null,
                 reversed_at: reversedAt,
                 reversal_reason: reason,
                 active_ref: null,
@@ -1357,7 +1366,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                             loanId,
                             amortisationId: targetAmortId,
                             debtAmount,
-                            updatedBy: `Estorno por admin #${decoded.id}`,
+                            updatedBy: `Estorno por ${actor.name || `admin #${actor.id}`}`,
                             dateInserted: new Date().toISOString().slice(0, 10),
                         }, { transaction: t });
                     }
@@ -1437,7 +1446,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                         accountId: originalBankAccountId,
                         amount: totalAmountVal,
                         description: `Estorno do pagamento #${id} (Conta #${accountNumber}) — ${reason}`,
-                        userId: Number(decoded.id) || null,
+                        userId: Number(actor.id) || null,
                         referenceType: "tranzactions",
                         referenceId: Number(id),
                         transaction: t,
@@ -1450,7 +1459,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                         throw debitErr;
                 }
                 yield paymentsV2Models_1.AuditLogModel.create({
-                    user_id: Number(decoded.id) || null,
+                    user_id: Number(actor.id) || null,
                     company_id: txCompanyId,
                     ip: clientIpOf(req),
                     action: "BANK_ACCOUNT_DEBIT",
@@ -1462,7 +1471,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
             }
             // 14. Auditoria append-only
             yield paymentsV2Models_1.AuditLogModel.create({
-                user_id: Number(decoded.id) || null,
+                user_id: Number(actor.id) || null,
                 company_id: txCompanyId,
                 ip: clientIpOf(req),
                 action: "PAYMENT_REVERSE",
@@ -1525,7 +1534,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
             if (result.amountReversed > 0) {
                 yield registerMovement({
                     companyId: result.companyId,
-                    userId: Number(decoded.id) || null,
+                    userId: Number(actor.id) || null,
                     type: "SAIDA",
                     category: "ESTORNO",
                     amount: result.amountReversed,
@@ -1561,7 +1570,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                 paymentMethod: result.treasuryMethod,
                 bankAccountId: result.bankAccountId,
                 reason,
-                userId: Number(decoded.id) || undefined,
+                userId: Number(actor.id) || undefined,
             });
         }
         catch (ledgerError) {
