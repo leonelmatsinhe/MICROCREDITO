@@ -125,6 +125,18 @@
                   <q-btn flat round dense icon="download" size="sm" color="positive" @click="openReciboPdf(r)">
                     <q-tooltip>Descarregar PDF</q-tooltip>
                   </q-btn>
+                  <q-btn
+                    v-if="canReverse && r.tranzactionId && String(r.status || 'EMITIDO').toUpperCase() !== 'ANULADO'"
+                    flat
+                    round
+                    dense
+                    icon="undo"
+                    size="sm"
+                    color="negative"
+                    @click="openReverseFromRecibo(r)"
+                  >
+                    <q-tooltip>Estornar este pagamento (Admin)</q-tooltip>
+                  </q-btn>
                 </q-card-section>
               </q-card>
             </div>
@@ -139,12 +151,21 @@
     <!-- Visualizadores de Recibos -->
     <ReciboViewerDialog v-model="showViewer" :recibo="selectedRecibo" />
     <ThermalReceiptDialog v-model="showThermal" :recibo="selectedRecibo" />
+
+    <!-- Modal de Estorno Formal (Admin) -->
+    <ReversePaymentDialog
+      v-model="reverseOpen"
+      :payment="paymentToReverse"
+      :allow-reapply="false"
+      @reversed="onPaymentReversed"
+    />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
 import { useQuasar } from 'quasar'
+import { useAuthStore } from '@/stores/auth'
 import { useMutuarioStore } from '@/stores/mutuario'
 import { useLoansStore } from '@/stores/loans'
 import { useCustomerStore } from '@/stores/customers'
@@ -153,11 +174,36 @@ import { formatMoney } from '@/utils/formatters'
 import GuaranteesModal from '@/components/modals/GuaranteesModal.vue'
 import ReciboViewerDialog from '@/components/recibos/ReciboViewerDialog.vue'
 import ThermalReceiptDialog from '@/components/recibos/ThermalReceiptDialog.vue'
+import ReversePaymentDialog from '@/components/payments/ReversePaymentDialog.vue'
 
+const authStore = useAuthStore()
 const store = useMutuarioStore()
 const loansStore = useLoansStore()
 const customerStore = useCustomerStore()
 const $q = useQuasar()
+
+const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+const reverseOpen = ref(false)
+const paymentToReverse = ref(null)
+
+function openReverseFromRecibo(r) {
+  paymentToReverse.value = {
+    id: Number(r.tranzactionId),
+    customerName: r.customer_name || store.customer?.customerName || '',
+    accountNumber: r.customer_account || store.customer?.accountNumber || '',
+    totalAmount: Number(r.valor_pago ?? r.totalAmount ?? r.amount) || 0,
+    amount: Number(r.valor_pago ?? r.totalAmount ?? r.amount) || 0,
+    tranzactionReference: r.referencia || r.numero || ''
+  }
+  reverseOpen.value = true
+}
+
+async function onPaymentReversed() {
+  await fetchRecibos()
+  if (store.customer?.accountNumber) {
+    await store.fetchAll(store.customer.accountNumber)
+  }
+}
 
 const showGuarantees = ref(false)
 const guarantees = ref([])

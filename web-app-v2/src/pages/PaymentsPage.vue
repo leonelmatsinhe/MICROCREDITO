@@ -303,7 +303,7 @@
               >
                 {{ (props.row.customerName || 'M').substring(0, 2).toUpperCase() }}
               </q-avatar>
-              <div class="col" style="min-width: 0">
+              <div class="col" style="min-width: 0; max-width: 190px">
                 <div class="row items-center no-wrap q-gutter-xs">
                   <router-link
                     v-if="props.row.accountNumber"
@@ -369,8 +369,12 @@
             <div v-if="isReversed(props.row)" class="text-caption text-negative" style="font-size: 9.5px">
               Anulado / Estornado
             </div>
+            <!-- Se houve desconto, exibe sub-linha discreta -->
+            <div v-else-if="Number(props.row.discountAmount) > 0" class="text-caption text-teal text-weight-medium" style="font-size: 9.5px">
+              Desc. -{{ formatMoney(props.row.discountAmount) }}
+            </div>
             <!-- Se for parcial (e activo), exibe badge limpo e não sobreposto -->
-            <div v-else-if="Number(props.row.installmentStatus) === -1 && remainingBalance(props.row) > 0" class="q-mt-xs">
+            <div v-if="!isReversed(props.row) && Number(props.row.installmentStatus) === -1 && remainingBalance(props.row) > 0" class="q-mt-xs">
               <q-badge outline color="amber-9" style="font-size: 9px; padding: 1px 4px">
                 Parcial (resta {{ formatMoney(remainingBalance(props.row)) }})
               </q-badge>
@@ -387,16 +391,6 @@
             >
               {{ formatMoney(props.row.displayedLatePaymentInterest ?? props.row.latePaymentInterest ?? 0) }}
             </span>
-          </q-td>
-        </template>
-
-        <!-- DESCONTO -->
-        <template v-slot:body-cell-discount="props">
-          <q-td :props="props" class="text-right">
-            <span v-if="Number(props.row.discountAmount) > 0" class="text-teal text-weight-medium">
-              -{{ formatMoney(props.row.discountAmount) }}
-            </span>
-            <span v-else class="text-grey-5">—</span>
           </q-td>
         </template>
 
@@ -436,10 +430,10 @@
         <!-- REFERÊNCIA & OPERADOR -->
         <template v-slot:body-cell-reference="props">
           <q-td :props="props" class="text-center">
-            <div class="text-weight-bold text-dark font-mono" style="font-size: 11px">
+            <div class="text-weight-bold text-dark font-mono ellipsis" style="font-size: 10.5px; max-width: 118px; margin: auto" :title="props.row.tranzactionReference || ''">
               {{ props.row.tranzactionReference || '—' }}
             </div>
-            <div class="text-caption text-grey-6 ellipsis" style="font-size: 9.5px; max-width: 140px; margin: auto">
+            <div class="text-caption text-grey-6 ellipsis" style="font-size: 9.5px; max-width: 118px; margin: auto">
               {{ props.row.staffName || 'Sistema' }}
             </div>
           </q-td>
@@ -457,9 +451,9 @@
           </q-td>
         </template>
 
-        <!-- RECIBO & ACÇÕES: MENU INTEGRADO (PDF / TÉRMICO / WHATSAPP / ESTORNO) -->
+        <!-- RECIBO & ACÇÕES: FIXA À DIREITA (RECIBO / ESTORNO / MENU) -->
         <template v-slot:body-cell-actions="props">
-          <q-td :props="props" class="text-center">
+          <q-td :props="props" class="text-center sticky-actions-col">
             <div class="row items-center justify-center no-wrap q-gutter-xs">
               <!-- Se estornado: indicador claro + consulta do recibo anulado -->
               <q-btn
@@ -472,7 +466,7 @@
                 color="negative"
                 icon="block"
                 label="Anulado"
-                padding="2px 10px"
+                padding="2px 8px"
                 @click="gerarRecibo(props.row)"
               >
                 <q-tooltip>Pagamento estornado — clique para consultar o recibo anulado (trilha AT)</q-tooltip>
@@ -489,11 +483,25 @@
                 color="positive"
                 icon="receipt"
                 label="Recibo"
-                padding="2px 10px"
+                padding="2px 8px"
                 :loading="receiptLoadingId === props.row.id"
                 @click="gerarRecibo(props.row)"
               >
                 <q-tooltip>Emitir / Abrir Recibo Oficial</q-tooltip>
+              </q-btn>
+
+              <!-- Botão Directo Estornar (visível imediatamente para Admin) -->
+              <q-btn
+                v-if="canReverse && !isReversed(props.row)"
+                flat
+                round
+                dense
+                size="sm"
+                icon="undo"
+                color="negative"
+                @click="openReverseDialog(props.row)"
+              >
+                <q-tooltip>Estornar Pagamento (Admin)</q-tooltip>
               </q-btn>
 
               <!-- Mais opções (Térmica / WhatsApp / Estorno / Selo) -->
@@ -547,7 +555,7 @@
             <q-td class="text-right">
               <span class="text-weight-bold text-orange-10">{{ formatMoney(totalLateInterest) }}</span>
             </q-td>
-            <q-td colspan="5" />
+            <q-td colspan="4" />
           </q-tr>
         </template>
       </q-table>
@@ -794,12 +802,11 @@ const columns = [
   { name: 'customer', label: 'Mutuário', field: 'customerName', align: 'left', sortable: true },
   { name: 'installment', label: 'Prestação', field: 'installmentOrder', align: 'center' },
   { name: 'amount', label: 'Montante', field: 'amount', align: 'right', sortable: true },
-  { name: 'lateInterest', label: 'Juros Mora', field: 'latePaymentInterest', align: 'right', sortable: true },
-  { name: 'discount', label: 'Desconto', field: 'discountAmount', align: 'right', sortable: true },
+  { name: 'lateInterest', label: 'Mora', field: 'latePaymentInterest', align: 'right', sortable: true },
   { name: 'method', label: 'Canal', field: 'paymentMethod', align: 'center' },
   { name: 'reference', label: 'Referência / Operador', field: 'tranzactionReference', align: 'center' },
   { name: 'date', label: 'Data / Hora', field: 'createdAt', align: 'center', sortable: true },
-  { name: 'actions', label: 'Recibo & Acções', field: 'id', align: 'center' }
+  { name: 'actions', label: 'Recibo & Acções', field: 'id', align: 'center', headerClasses: 'sticky-actions-header' }
 ]
 
 // ─── Modais de Recibo ───
@@ -1107,17 +1114,35 @@ onMounted(async () => {
 .payments-table {
   :deep(.q-table thead th) {
     font-weight: 700;
-    font-size: 11px;
+    font-size: 10.5px;
     text-transform: uppercase;
     letter-spacing: 0.03em;
     color: #475569;
     background-color: #f1f5f9;
+    padding: 8px 8px;
   }
   :deep(.q-table tbody td) {
     font-size: 12px;
-    padding: 8px 10px;
+    padding: 6px 8px;
   }
   :deep(.q-table tbody tr:hover) {
+    background-color: #f8fafc;
+  }
+  :deep(.sticky-actions-header) {
+    position: sticky;
+    right: 0;
+    z-index: 3;
+    background-color: #f1f5f9 !important;
+    box-shadow: -4px 0 8px -4px rgba(15, 23, 42, 0.14);
+  }
+  :deep(.sticky-actions-col) {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    background-color: #ffffff;
+    box-shadow: -4px 0 8px -4px rgba(15, 23, 42, 0.12);
+  }
+  :deep(.q-table tbody tr:hover .sticky-actions-col) {
     background-color: #f8fafc;
   }
   .payments-total-row td {
@@ -1161,6 +1186,20 @@ body.body--dark {
 
     :deep(.q-table tbody tr:hover) {
       background-color: rgba(255, 255, 255, 0.035);
+    }
+
+    :deep(.sticky-actions-header) {
+      background-color: #0b1329 !important;
+      box-shadow: -4px 0 8px -4px rgba(0, 0, 0, 0.5);
+    }
+
+    :deep(.sticky-actions-col) {
+      background-color: #162032;
+      box-shadow: -4px 0 8px -4px rgba(0, 0, 0, 0.45);
+    }
+
+    :deep(.q-table tbody tr:hover .sticky-actions-col) {
+      background-color: #1e293b;
     }
 
     .payments-total-row td {
