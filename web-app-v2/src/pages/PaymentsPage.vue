@@ -24,7 +24,7 @@
           class="text-weight-bold shadow-1"
           size="md"
           padding="8px 18px"
-          @click="quickPayOpen = true"
+          @click="openQuickPayFresh"
           data-tour="payments-quick-btn"
         >
           <q-tooltip>Registar recebimento imediato (M-Pesa, Numerário ou Banco)</q-tooltip>
@@ -45,7 +45,10 @@
             <div class="kpi-mini-val text-positive">{{ formatMoney(totalAmount) }}</div>
             <div class="kpi-mini-sub text-grey-6">
               <q-icon name="receipt_long" size="13px" class="q-mr-xs text-positive" />
-              <span>{{ filteredRows.length }} {{ filteredRows.length === 1 ? 'pagamento' : 'pagamentos' }}</span>
+              <span>{{ activeFilteredRows.length }} {{ activeFilteredRows.length === 1 ? 'pagamento activo' : 'pagamentos activos' }}</span>
+              <span v-if="reversedCountInFilter > 0" class="text-negative q-ml-xs">
+                · {{ reversedCountInFilter }} estornado(s)
+              </span>
             </div>
           </q-card-section>
         </q-card>
@@ -128,8 +131,26 @@
             />
           </div>
 
-          <!-- Botões Exportar PDF / Excel -->
+          <!-- Botões Estado + Exportar PDF / Excel -->
           <div class="col-auto row items-center q-gutter-xs">
+            <q-btn-toggle
+              v-model="statusFilter"
+              dense
+              unelevated
+              rounded
+              no-caps
+              size="sm"
+              toggle-color="primary"
+              color="grey-2"
+              text-color="grey-8"
+              :options="[
+                { label: 'Todos', value: 'ALL' },
+                { label: 'Activos', value: 'CONFIRMED' },
+                { label: 'Estornados', value: 'REVERSED' }
+              ]"
+              @update:model-value="resetPage"
+            />
+            <q-separator vertical inset class="q-mx-xs gt-xs" />
             <q-btn
               outline
               color="primary"
@@ -271,22 +292,46 @@
       >
         <!-- MUTUÁRIO: Avatar + Nome clicável + Conta -->
         <template v-slot:body-cell-customer="props">
-          <q-td :props="props">
+          <q-td :props="props" :class="{ 'reversed-row-cell': isReversed(props.row) }">
             <div class="row items-center no-wrap">
-              <q-avatar size="28px" color="green-8" text-color="white" class="q-mr-xs text-weight-bold" style="font-size: 11px">
+              <q-avatar
+                size="28px"
+                :color="isReversed(props.row) ? 'grey-5' : 'green-8'"
+                text-color="white"
+                class="q-mr-xs text-weight-bold"
+                style="font-size: 11px"
+              >
                 {{ (props.row.customerName || 'M').substring(0, 2).toUpperCase() }}
               </q-avatar>
               <div class="col" style="min-width: 0">
-                <router-link
-                  v-if="props.row.accountNumber"
-                  :to="`/mutuarios/${props.row.accountNumber}`"
-                  class="text-weight-bold text-dark text-decoration-none hover-link ellipsis block"
-                  style="font-size: 12.5px"
-                >
-                  {{ props.row.customerName }}
-                </router-link>
-                <div v-else class="text-weight-bold text-dark" style="font-size: 12.5px">
-                  {{ props.row.customerName }}
+                <div class="row items-center no-wrap q-gutter-xs">
+                  <router-link
+                    v-if="props.row.accountNumber"
+                    :to="`/mutuarios/${props.row.accountNumber}`"
+                    class="text-weight-bold text-decoration-none hover-link ellipsis"
+                    :class="isReversed(props.row) ? 'text-grey-7' : 'text-dark'"
+                    style="font-size: 12.5px"
+                  >
+                    {{ props.row.customerName }}
+                  </router-link>
+                  <div v-else class="text-weight-bold" :class="isReversed(props.row) ? 'text-grey-7' : 'text-dark'" style="font-size: 12.5px">
+                    {{ props.row.customerName }}
+                  </div>
+                  <q-badge
+                    v-if="isReversed(props.row)"
+                    color="red-1"
+                    text-color="negative"
+                    class="text-weight-bold"
+                    style="font-size: 9px; border: 1px solid #fca5a5"
+                  >
+                    ESTORNADO
+                    <q-tooltip max-width="300px">
+                      <div class="text-weight-bold">Pagamento Estornado</div>
+                      <div v-if="props.row.reversal_reason">Motivo: {{ props.row.reversal_reason }}</div>
+                      <div v-if="props.row.reversedByName">Por: {{ props.row.reversedByName }}</div>
+                      <div v-if="props.row.reversed_at">Em: {{ formatDateTimeDate(props.row.reversed_at) }} {{ formatDateTimeTime(props.row.reversed_at) }}</div>
+                    </q-tooltip>
+                  </q-badge>
                 </div>
                 <div class="text-caption text-grey-6" style="font-size: 10px">
                   Conta #{{ props.row.accountNumber || '—' }} · {{ props.row.customerPhone || '—' }}
@@ -314,11 +359,18 @@
         <!-- MONTANTE: Valor limpo + badge discreto de parcial se aplicável (sem sobreposições!) -->
         <template v-slot:body-cell-amount="props">
           <q-td :props="props" class="text-right">
-            <div class="text-weight-bold text-positive" style="font-size: 13px">
+            <div
+              class="text-weight-bold"
+              :class="isReversed(props.row) ? 'text-grey-6 text-strike' : 'text-positive'"
+              style="font-size: 13px"
+            >
               {{ formatMoney(props.row.totalAmount ?? props.row.amount) }}
             </div>
-            <!-- Se for parcial, exibe badge limpo e não sobreposto -->
-            <div v-if="Number(props.row.installmentStatus) === -1 && remainingBalance(props.row) > 0" class="q-mt-xs">
+            <div v-if="isReversed(props.row)" class="text-caption text-negative" style="font-size: 9.5px">
+              Anulado / Estornado
+            </div>
+            <!-- Se for parcial (e activo), exibe badge limpo e não sobreposto -->
+            <div v-else-if="Number(props.row.installmentStatus) === -1 && remainingBalance(props.row) > 0" class="q-mt-xs">
               <q-badge outline color="amber-9" style="font-size: 9px; padding: 1px 4px">
                 Parcial (resta {{ formatMoney(remainingBalance(props.row)) }})
               </q-badge>
@@ -405,12 +457,30 @@
           </q-td>
         </template>
 
-        <!-- RECIBO & ACÇÕES: MENU INTEGRADO (PDF / TÉRMICO / WHATSAPP) -->
+        <!-- RECIBO & ACÇÕES: MENU INTEGRADO (PDF / TÉRMICO / WHATSAPP / ESTORNO) -->
         <template v-slot:body-cell-actions="props">
           <q-td :props="props" class="text-center">
             <div class="row items-center justify-center no-wrap q-gutter-xs">
-              <!-- Botão Principal Recibo -->
+              <!-- Se estornado: indicador claro + consulta do recibo anulado -->
               <q-btn
+                v-if="isReversed(props.row)"
+                outline
+                rounded
+                dense
+                no-caps
+                size="sm"
+                color="negative"
+                icon="block"
+                label="Anulado"
+                padding="2px 10px"
+                @click="gerarRecibo(props.row)"
+              >
+                <q-tooltip>Pagamento estornado — clique para consultar o recibo anulado (trilha AT)</q-tooltip>
+              </q-btn>
+
+              <!-- Botão Principal Recibo (pagamento activo) -->
+              <q-btn
+                v-else
                 unelevated
                 rounded
                 dense
@@ -426,22 +496,29 @@
                 <q-tooltip>Emitir / Abrir Recibo Oficial</q-tooltip>
               </q-btn>
 
-              <!-- Mais opções (Térmica / WhatsApp / Selo) -->
+              <!-- Mais opções (Térmica / WhatsApp / Estorno / Selo) -->
               <q-btn flat round dense size="sm" icon="more_vert" color="grey-7">
                 <q-menu cover anchor="bottom right" self="top right">
-                  <q-list dense style="min-width: 170px">
+                  <q-list dense style="min-width: 195px">
                     <q-item clickable v-close-popup @click="gerarRecibo(props.row)">
                       <q-item-section avatar><q-icon name="picture_as_pdf" color="primary" size="18px" /></q-item-section>
-                      <q-item-section>Recibo PDF (A4)</q-item-section>
+                      <q-item-section>{{ isReversed(props.row) ? 'Recibo Anulado (PDF)' : 'Recibo PDF (A4)' }}</q-item-section>
                     </q-item>
-                    <q-item clickable v-close-popup @click="abrirTalaoTermico(props.row)">
+                    <q-item v-if="!isReversed(props.row)" clickable v-close-popup @click="abrirTalaoTermico(props.row)">
                       <q-item-section avatar><q-icon name="print" color="dark" size="18px" /></q-item-section>
                       <q-item-section>Talão Térmico (80mm)</q-item-section>
                     </q-item>
-                    <q-item clickable v-close-popup @click="enviarWhatsApp(props.row)">
+                    <q-item v-if="!isReversed(props.row)" clickable v-close-popup @click="enviarWhatsApp(props.row)">
                       <q-item-section avatar><q-icon name="chat" color="positive" size="18px" /></q-item-section>
                       <q-item-section>Enviar WhatsApp</q-item-section>
                     </q-item>
+                    <template v-if="canReverse && !isReversed(props.row)">
+                      <q-separator />
+                      <q-item clickable v-close-popup class="text-negative" @click="openReverseDialog(props.row)">
+                        <q-item-section avatar><q-icon name="undo" color="negative" size="18px" /></q-item-section>
+                        <q-item-section class="text-weight-bold">Estornar Pagamento</q-item-section>
+                      </q-item>
+                    </template>
                     <q-separator v-if="props.row.reciboHash" />
                     <q-item v-if="props.row.reciboHash" dense class="text-caption text-grey-7">
                       <q-item-section>
@@ -456,11 +533,13 @@
           </q-td>
         </template>
 
-        <!-- TOTAL NA ÚLTIMA LINHA DA GRELHA -->
+        <!-- TOTAL NA ÚLTIMA LINHA DA GRELHA (apenas pagamentos activos) -->
         <template v-slot:bottom-row>
           <q-tr class="payments-total-row">
             <q-td colspan="2" class="text-right">
-              <span class="text-weight-bold">TOTAL · {{ filteredRows.length }} {{ filteredRows.length === 1 ? 'pagamento' : 'pagamentos' }}</span>
+              <span class="text-weight-bold">
+                TOTAL ACTIVO · {{ activeFilteredRows.length }} {{ activeFilteredRows.length === 1 ? 'pagamento' : 'pagamentos' }}
+              </span>
             </q-td>
             <q-td class="text-right">
               <span class="text-weight-bold text-positive" style="font-size: 13.5px">{{ formatMoney(totalAmount) }}</span>
@@ -477,7 +556,16 @@
     <!-- ═══════ MODAL EXPRESS: RECEBER PAGAMENTO SEM VOLTAS ═══════ -->
     <QuickPaymentModal
       v-model="quickPayOpen"
+      :initial-draft="reapplyDraft"
       @payment-success="onPaymentCompleted"
+    />
+
+    <!-- ═══════ MODAL DE ESTORNO FORMAL (ADMIN) ═══════ -->
+    <ReversePaymentDialog
+      v-model="reverseDialogOpen"
+      :payment="paymentToReverse"
+      @reversed="onPaymentReversed"
+      @reapply="onReapplyAfterReversal"
     />
 
     <!-- ═══════ VISUALIZADOR PDF DO RECIBO ═══════ -->
@@ -498,21 +586,29 @@ import { formatMoney, formatDateShort } from '@/utils/formatters'
 import ReciboViewerDialog from '@/components/recibos/ReciboViewerDialog.vue'
 import ThermalReceiptDialog from '@/components/recibos/ThermalReceiptDialog.vue'
 import QuickPaymentModal from '@/components/payments/QuickPaymentModal.vue'
+import ReversePaymentDialog from '@/components/payments/ReversePaymentDialog.vue'
 
 const $q = useQuasar()
 const authStore = useAuthStore()
 const companyStore = useCompanyStore()
 
+// Permissão de estorno: Administrador (role 1) ou SuperAdmin (role 0)
+const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+
 // ─── Estados ───
 const loading = ref(false)
 const allPayments = ref([])
 const quickPayOpen = ref(false)
+const reapplyDraft = ref(null)
+const reverseDialogOpen = ref(false)
+const paymentToReverse = ref(null)
 
 // ─── Filtros & Presets ───
 const search = ref('')
 const dateFrom = ref('')
 const dateTo = ref('')
 const methodFilter = ref(null)
+const statusFilter = ref('ALL') // 'ALL' | 'CONFIRMED' | 'REVERSED'
 const activePreset = ref('all') // 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'all'
 
 const periodPresets = [
@@ -628,7 +724,13 @@ function normDate(v) {
   return !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : ''
 }
 
+function isReversed(p) {
+  return String(p?.status || 'CONFIRMED').toUpperCase() === 'REVERSED'
+}
+
 function passesFilters(p) {
+  if (statusFilter.value === 'CONFIRMED' && isReversed(p)) return false
+  if (statusFilter.value === 'REVERSED' && !isReversed(p)) return false
   if (search.value) {
     const q = search.value.trim().toLowerCase()
     const haystack = [
@@ -638,7 +740,8 @@ function passesFilters(p) {
       p.tranzactionReference,
       p.staffName,
       p.description,
-      p.installmentOrder
+      p.installmentOrder,
+      p.reversal_reason
     ].filter(Boolean).join(' ').toLowerCase()
     if (!haystack.includes(q)) return false
   }
@@ -652,22 +755,24 @@ function passesFilters(p) {
 }
 
 const filteredRows = computed(() => allPayments.value.filter(passesFilters))
-const isFiltering = computed(() => !!search.value || !!dateFrom.value || !!dateTo.value || methodFilter.value !== null)
+const activeFilteredRows = computed(() => filteredRows.value.filter(r => !isReversed(r)))
+const reversedCountInFilter = computed(() => filteredRows.value.filter(r => isReversed(r)).length)
+const isFiltering = computed(() => !!search.value || !!dateFrom.value || !!dateTo.value || methodFilter.value !== null || statusFilter.value !== 'ALL')
 
-// ─── KPIs Calculados ───
-const totalAmount = computed(() => filteredRows.value.reduce((acc, r) => acc + (Number(r.totalAmount ?? r.amount) || 0), 0))
+// ─── KPIs Calculados (sempre excluem pagamentos estornados) ───
+const totalAmount = computed(() => activeFilteredRows.value.reduce((acc, r) => acc + (Number(r.totalAmount ?? r.amount) || 0), 0))
 
 const totalLateInterest = computed(() => {
-  return filteredRows.value.reduce((acc, r) => acc + (Number(r.displayedLatePaymentInterest ?? r.latePaymentInterest) || 0), 0)
+  return activeFilteredRows.value.reduce((acc, r) => acc + (Number(r.displayedLatePaymentInterest ?? r.latePaymentInterest) || 0), 0)
 })
 
 const todayStr = new Date().toISOString().slice(0, 10)
-const todayPayments = computed(() => allPayments.value.filter(p => normDate(p.createdAt || p.paymentDate) === todayStr))
+const todayPayments = computed(() => allPayments.value.filter(p => !isReversed(p) && normDate(p.createdAt || p.paymentDate) === todayStr))
 const todayTotal = computed(() => todayPayments.value.reduce((acc, r) => acc + (Number(r.totalAmount ?? r.amount) || 0), 0))
 const todayCount = computed(() => todayPayments.value.length)
 
 const mpesaTotal = computed(() => {
-  return filteredRows.value
+  return activeFilteredRows.value
     .filter(r => isMpesa(r.paymentMethod))
     .reduce((acc, r) => acc + (Number(r.totalAmount ?? r.amount) || 0), 0)
 })
@@ -771,7 +876,27 @@ function enviarWhatsApp(payment) {
   window.open(target, '_blank')
 }
 
+function openQuickPayFresh() {
+  reapplyDraft.value = null
+  quickPayOpen.value = true
+}
+
+function openReverseDialog(payment) {
+  paymentToReverse.value = payment
+  reverseDialogOpen.value = true
+}
+
+function onPaymentReversed() {
+  fetchPayments()
+}
+
+function onReapplyAfterReversal(draft) {
+  reapplyDraft.value = draft
+  quickPayOpen.value = true
+}
+
 function onPaymentCompleted() {
+  reapplyDraft.value = null
   fetchPayments()
 }
 
@@ -818,13 +943,15 @@ function clearFilters() {
   dateFrom.value = ''
   dateTo.value = ''
   methodFilter.value = null
+  statusFilter.value = 'ALL'
   activePreset.value = 'all'
   resetPage()
 }
 
-// ─── Exportações ───
+// ─── Exportações (exclui pagamentos estornados salvo se filtro explícito = Estornados) ───
 function exportRows() {
-  return filteredRows.value.map(p => ({
+  const source = statusFilter.value === 'REVERSED' ? filteredRows.value : activeFilteredRows.value
+  return source.map(p => ({
     customerName: p.customerName || '—',
     accountNumber: String(p.accountNumber ?? '—'),
     phone: p.customerPhone || '—',

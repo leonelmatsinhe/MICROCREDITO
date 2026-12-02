@@ -21,6 +21,7 @@ import { db } from "../db";
 export const CASH_CATEGORIES = [
   "DESEMBOLSO",
   "REEMBOLSO",
+  "ESTORNO",
   "JUROS_MORA",
   "TAXA_ADMIN",
   "ENTREGA_COFRE",
@@ -79,6 +80,7 @@ export const CASH_DRAWER_OUT_CATEGORIES = [
  * fecho — bloquear estas seria impedir o cumprimento da circular do BM.
  */
 export const CASH_LIMIT_EXEMPT_CATEGORIES = [
+  "ESTORNO",
   "ENTREGA_COFRE",
   "REFORCO_CAIXA",
   "DEPOSITO_BANCARIO",
@@ -102,6 +104,7 @@ export type CashPaymentMethod = typeof CASH_PAYMENT_METHODS[number];
 export const CASH_CATEGORY_LABELS: Record<string, string> = {
   DESEMBOLSO: "Desembolso",
   REEMBOLSO: "Reembolso",
+  ESTORNO: "Estorno de pagamento",
   JUROS_MORA: "Juros de mora",
   TAXA_ADMIN: "Taxa administrativa",
   ENTREGA_COFRE: "Entrega ao Cofre",

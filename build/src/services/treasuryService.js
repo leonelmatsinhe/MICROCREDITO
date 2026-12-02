@@ -32,7 +32,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ACCOUNT_TYPES = exports.ACCOUNT_PURPOSES = exports.getWalletTotals = exports.transferBankToCash = exports.transferCashToBank = exports.transferBetweenAccounts = exports.recalculateRegisterTotals = exports.registerMovement = exports.getOrCreateSystemRegister = exports.todayKey = exports.creditAccountInTransaction = exports.isElectronic = void 0;
+exports.ACCOUNT_TYPES = exports.ACCOUNT_PURPOSES = exports.getWalletTotals = exports.transferBankToCash = exports.transferCashToBank = exports.transferBetweenAccounts = exports.recalculateRegisterTotals = exports.registerMovement = exports.getOrCreateSystemRegister = exports.todayKey = exports.debitAccountInTransaction = exports.creditAccountInTransaction = exports.isElectronic = void 0;
 const db_1 = require("../database/db");
 const AccountModel_1 = require("../database/models/AccountModel");
 Object.defineProperty(exports, "ACCOUNT_PURPOSES", { enumerable: true, get: function () { return AccountModel_1.ACCOUNT_PURPOSES; } });
@@ -89,6 +89,46 @@ const creditAccountInTransaction = (params) => __awaiter(void 0, void 0, void 0,
     return { newBalance };
 });
 exports.creditAccountInTransaction = creditAccountInTransaction;
+/**
+ * DÉBITO ATÓMICO DA CONTA DE DESTINO (ESTORNO) — espelho exacto de
+ * creditAccountInTransaction, chamado DENTRO da transacção SQL de estorno.
+ *
+ * Bloqueia a linha da conta (SELECT ... FOR UPDATE), decrementa o saldo e
+ * cria o lançamento SAIDA (category: ESTORNO) no extrato real (bank_transactions)
+ * — tudo no MESMO commit do estorno.
+ */
+const debitAccountInTransaction = (params) => __awaiter(void 0, void 0, void 0, function* () {
+    const { companyId, accountId, amount, description, userId = null, cashRegisterId = null, referenceType = null, referenceId = null, transaction, } = params;
+    const debit = round2(amount);
+    if (!(debit > 0)) {
+        throw { code: "INVALID_AMOUNT", message: "O valor a debitar no estorno deve ser maior que zero." };
+    }
+    const account = yield AccountModel_1.AccountModel.findOne({
+        where: { id: Number(accountId), companyId: Number(companyId) },
+        transaction,
+        lock: (transaction === null || transaction === void 0 ? void 0 : transaction.LOCK) ? transaction.LOCK.UPDATE : undefined,
+    });
+    if (!account) {
+        throw { code: "ACCOUNT_NOT_FOUND", message: "Conta de destino original não encontrada." };
+    }
+    const newBalance = round2((Number(account.getDataValue("balance")) || 0) - debit);
+    yield account.update({ balance: newBalance }, { transaction });
+    yield BankTransactionModel_1.BankTransactionModel.create({
+        companyId: Number(companyId),
+        accountId: Number(accountId),
+        cashRegisterId: cashRegisterId !== null && cashRegisterId !== void 0 ? cashRegisterId : null,
+        type: "SAIDA",
+        category: "ESTORNO",
+        amount: debit,
+        balanceAfter: newBalance,
+        description: String(description || "").slice(0, 255),
+        referenceType: referenceType !== null && referenceType !== void 0 ? referenceType : null,
+        referenceId: referenceId !== null && referenceId !== void 0 ? referenceId : null,
+        createdBy: userId,
+    }, { transaction });
+    return { newBalance };
+});
+exports.debitAccountInTransaction = debitAccountInTransaction;
 // Dia actual (YYYY-MM-DD) — igual ao resto do sistema.
 const todayKey = () => new Date().toISOString().slice(0, 10);
 exports.todayKey = todayKey;

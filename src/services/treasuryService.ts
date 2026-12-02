@@ -133,6 +133,74 @@ export const creditAccountInTransaction = async (params: {
   return { newBalance };
 };
 
+/**
+ * DÉBITO ATÓMICO DA CONTA DE DESTINO (ESTORNO) — espelho exacto de
+ * creditAccountInTransaction, chamado DENTRO da transacção SQL de estorno.
+ *
+ * Bloqueia a linha da conta (SELECT ... FOR UPDATE), decrementa o saldo e
+ * cria o lançamento SAIDA (category: ESTORNO) no extrato real (bank_transactions)
+ * — tudo no MESMO commit do estorno.
+ */
+export const debitAccountInTransaction = async (params: {
+  companyId: number;
+  accountId: number;
+  amount: number;
+  description: string;
+  userId?: number | null;
+  cashRegisterId?: number | null;
+  referenceType?: string | null;
+  referenceId?: number | null;
+  transaction: any;
+}): Promise<{ newBalance: number }> => {
+  const {
+    companyId,
+    accountId,
+    amount,
+    description,
+    userId = null,
+    cashRegisterId = null,
+    referenceType = null,
+    referenceId = null,
+    transaction,
+  } = params;
+
+  const debit = round2(amount);
+  if (!(debit > 0)) {
+    throw { code: "INVALID_AMOUNT", message: "O valor a debitar no estorno deve ser maior que zero." };
+  }
+
+  const account: any = await AccountModel.findOne({
+    where: { id: Number(accountId), companyId: Number(companyId) },
+    transaction,
+    lock: transaction?.LOCK ? transaction.LOCK.UPDATE : undefined,
+  });
+  if (!account) {
+    throw { code: "ACCOUNT_NOT_FOUND", message: "Conta de destino original não encontrada." };
+  }
+
+  const newBalance = round2((Number(account.getDataValue("balance")) || 0) - debit);
+  await account.update({ balance: newBalance }, { transaction });
+
+  await BankTransactionModel.create(
+    {
+      companyId: Number(companyId),
+      accountId: Number(accountId),
+      cashRegisterId: cashRegisterId ?? null,
+      type: "SAIDA",
+      category: "ESTORNO",
+      amount: debit,
+      balanceAfter: newBalance,
+      description: String(description || "").slice(0, 255),
+      referenceType: referenceType ?? null,
+      referenceId: referenceId ?? null,
+      createdBy: userId,
+    },
+    { transaction }
+  );
+
+  return { newBalance };
+};
+
 // Dia actual (YYYY-MM-DD) — igual ao resto do sistema.
 export const todayKey = (): string => new Date().toISOString().slice(0, 10);
 

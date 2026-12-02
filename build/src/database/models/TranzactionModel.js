@@ -134,6 +134,11 @@ exports.TranzactionModel = db_1.db.define("tranzactions", {
         allowNull: true,
         comment: "Admin que anulou o pagamento",
     },
+    reversed_at: {
+        type: sequelize_1.DataTypes.DATE,
+        allowNull: true,
+        comment: "Data/hora do estorno formal",
+    },
     reversal_reason: {
         type: sequelize_1.DataTypes.STRING(255),
         allowNull: true,
@@ -144,9 +149,39 @@ exports.TranzactionModel = db_1.db.define("tranzactions", {
         allowNull: true,
         comment: "Link à transacção de estorno (futuro)",
     },
+    active_ref: {
+        type: sequelize_1.DataTypes.STRING(120),
+        allowNull: true,
+        comment: "Espelho de tranzactionReference enquanto CONFIRMED; NULL quando REVERSED (permite reutilizar referência após estorno)",
+    },
     bank_account_id: {
         type: sequelize_1.DataTypes.INTEGER,
         allowNull: true,
         comment: "Conta de destino do pagamento (accounts.id — REEMBOLSO/MISTO/caixa)",
+    },
+}, {
+    hooks: {
+        beforeValidate: (instance) => {
+            const status = String(instance.getDataValue("status") || "CONFIRMED").toUpperCase();
+            if (status === "REVERSED") {
+                instance.setDataValue("active_ref", null);
+            }
+            else {
+                const ref = instance.getDataValue("tranzactionReference");
+                const trimmed = ref != null ? String(ref).trim() : "";
+                instance.setDataValue("active_ref", trimmed ? trimmed.slice(0, 120) : null);
+            }
+        },
+        beforeUpdate: (instance) => {
+            const status = String(instance.getDataValue("status") || "CONFIRMED").toUpperCase();
+            if (status === "REVERSED") {
+                instance.setDataValue("active_ref", null);
+            }
+            else if (instance.changed("tranzactionReference") || instance.changed("status")) {
+                const ref = instance.getDataValue("tranzactionReference");
+                const trimmed = ref != null ? String(ref).trim() : "";
+                instance.setDataValue("active_ref", trimmed ? trimmed.slice(0, 120) : null);
+            }
+        },
     },
 });

@@ -206,7 +206,10 @@ const getLoanAmortization = async (req: Request, res: Response) => {
   const installmentIds = loans.map((item: any) => item.id);
   const paidLateInterest: any[] = installmentIds.length > 0
     ? await TranzactionModel.findAll({
-      where: { amortizationLoanId: { [Op.in]: installmentIds } },
+      where: {
+        amortizationLoanId: { [Op.in]: installmentIds },
+        status: { [Op.ne]: "REVERSED" },
+      },
       attributes: ["id", "amortizationLoanId", "amount", "latePaymentInterest", "paymentDate"],
       order: [["id", "ASC"]],
       raw: true,
@@ -931,9 +934,12 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       });
     }
 
-    // Pagamentos (transacções) por crédito
+    // Pagamentos (transacções) por crédito (apenas confirmados — exclui estornados)
     const transactions: any[] = (await TranzactionModel.findAll({
-      where: { loanId: { [Op.in]: loanIds } },
+      where: {
+        loanId: { [Op.in]: loanIds },
+        status: { [Op.ne]: "REVERSED" },
+      },
       attributes: [
         "loanId",
         "amount",
@@ -1201,6 +1207,8 @@ const loanDetail = async (req: Request, res: Response) => {
 
     const listaPagamentos = [];
     for (const tx of pagamentos || []) {
+      const txStatus = String(tx.status || "CONFIRMED").toUpperCase();
+      const isRev = txStatus === "REVERSED";
       const valor = round2(toNumber(tx.amount));
       const juros = round2(toNumber(tx.interestRateAmount));
       const mora = round2(toNumber(tx.mora_amount) || toNumber(tx.latePaymentInterest));
@@ -1208,14 +1216,21 @@ const loanDetail = async (req: Request, res: Response) => {
       const capital = round2(Math.max(0, valor - juros));
       const recibo = reciboByTranzaction.get(Number(tx.id));
 
-      totalPago += valor;
-      totalCapital += capital;
-      totalJuros += juros;
-      totalMora += mora;
-      totalDesconto += desconto;
+      if (!isRev) {
+        totalPago += valor;
+        totalCapital += capital;
+        totalJuros += juros;
+        totalMora += mora;
+        totalDesconto += desconto;
+      }
 
       listaPagamentos.push({
         id: Number(tx.id),
+        status: txStatus,
+        reversal_reason: tx.reversal_reason || null,
+        reversed_at: tx.reversed_at || null,
+        accountNumber: tx.accountNumber || loan.accountNumber || null,
+        bank_account_id: tx.bank_account_id || null,
         amortizationLoanId: Number(tx.amortizationLoanId) || null,
         paymentDate: tx.paymentDate || null,
         amount: valor,
@@ -1223,8 +1238,9 @@ const loanDetail = async (req: Request, res: Response) => {
         interestAmount: juros,
         lateInterestAmount: mora,
         discountAmount: desconto,
-        totalAmount: round2(valor + mora - desconto),
+        totalAmount: round2(toNumber(tx.totalAmount) || (valor + mora - desconto)),
         reference: tx.tranzactionReference || "",
+        tranzactionReference: tx.tranzactionReference || "",
         paymentMethod: tx.paymentMethod,
         paymentMethodLabel: await metodoLegivel(tx.paymentMethod),
         staffName: tx.staffName || "",
@@ -1234,6 +1250,7 @@ const loanDetail = async (req: Request, res: Response) => {
         recibo: recibo
           ? {
               id: Number(recibo.id),
+              status: recibo.status || "EMITIDO",
               numero: recibo.numero,
               sequencia: Number(recibo.sequencia),
               ano: Number(recibo.ano),

@@ -282,9 +282,10 @@ export const getDashboardOverview = async (req: Request, res: Response) => {
     );
     const periodDisbursedCount = periodDisbursedLoans.length;
 
-    // Transações no período (pagamentos recebidos)
+    // Transações no período (pagamentos recebidos — exclui estornados)
     const txWhere: any = {
       companyId: companyIdNum,
+      status: { [Op.ne]: "REVERSED" },
       createdAt: {
         [Op.between]: [fromMoment.toDate(), toMoment.toDate()],
       },
@@ -537,6 +538,7 @@ export const getDashboardOverview = async (req: Request, res: Response) => {
       const monthTx = await TranzactionModel.sum("amount", {
         where: {
           companyId: companyIdNum,
+          status: { [Op.ne]: "REVERSED" },
           createdAt: { [Op.between]: [mStartDate, mEndDate] },
         },
       });

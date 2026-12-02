@@ -249,9 +249,10 @@ const getDashboardOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
         });
         const periodDisbursedAmount = round2(periodDisbursedLoans.reduce((sum, l) => sum + toNumber(l.amount), 0));
         const periodDisbursedCount = periodDisbursedLoans.length;
-        // Transações no período (pagamentos recebidos)
+        // Transações no período (pagamentos recebidos — exclui estornados)
         const txWhere = {
             companyId: companyIdNum,
+            status: { [sequelize_1.Op.ne]: "REVERSED" },
             createdAt: {
                 [sequelize_1.Op.between]: [fromMoment.toDate(), toMoment.toDate()],
             },
@@ -476,6 +477,7 @@ const getDashboardOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
             const monthTx = yield TranzactionModel_1.TranzactionModel.sum("amount", {
                 where: {
                     companyId: companyIdNum,
+                    status: { [sequelize_1.Op.ne]: "REVERSED" },
                     createdAt: { [sequelize_1.Op.between]: [mStartDate, mEndDate] },
                 },
             });

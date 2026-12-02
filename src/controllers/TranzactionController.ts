@@ -95,6 +95,7 @@ const findAlltranzactions = async (req: Request, res: Response) => {
 
   const whereClause: any = {
     companyId,
+    ...(String(req.query.includeReversed || "") === "1" ? {} : { status: { [Op.ne]: "REVERSED" } }),
   };
   if (from && to) {
     whereClause.createdAt = {
@@ -126,6 +127,7 @@ const findTransactionsByCompany = async (req: Request, res: Response) => {
 
   const whereClause: any = {
     companyId: id,
+    ...(String(req.query.includeReversed || "") === "1" ? {} : { status: { [Op.ne]: "REVERSED" } }),
   };
   if (from && to) {
     whereClause.createdAt = {
@@ -535,22 +537,46 @@ const findAllPaymentsOverview = async (req: Request, res: Response) => {
       });
     }
 
+    // Utilizadores que estornaram (para exibir nome em vez de ID na auditoria)
+    const reversedByIds = [...new Set(
+      tranzactions.map((t: any) => t.reversed_by).filter((v: any) => v != null)
+    )];
+    const userById: Record<number, string> = {};
+    if (reversedByIds.length > 0) {
+      const users: any[] = (await UserModel.findAll({
+        where: { id: { [Op.in]: reversedByIds } },
+        attributes: ["id", "name", "email"],
+        raw: true,
+      })) as any[];
+      users.forEach((u: any) => {
+        userById[Number(u.id)] = u.name || u.email || `Admin #${u.id}`;
+      });
+    }
+
     const displayedLateByPaymentGroup: Record<string, boolean> = {};
     const result = tranzactions.map((t: any) => {
       const customer = customerByAccount[String(t.accountNumber)] || null;
       const amort = amortById[Number(t.amortizationLoanId)] || null;
+      const status = String(t.status || "CONFIRMED").toUpperCase();
       const paymentDate = String(t.paymentDate || t.createdAt || "").slice(0, 10);
       const paymentGroup = `${Number(t.amortizationLoanId) || 0}:${paymentDate}`;
       const rawLateInterest = Number(t.latePaymentInterest) || 0;
       // Registos antigos repetiam a mesma mora em pagamentos parciais do mesmo dia.
-      const displayedLateInterest = rawLateInterest > 0 && !displayedLateByPaymentGroup[paymentGroup]
+      // Pagamentos estornados não consomem o agrupamento de mora dos activos.
+      const displayedLateInterest = status === "REVERSED"
         ? rawLateInterest
-        : 0;
-      if (displayedLateInterest > 0) displayedLateByPaymentGroup[paymentGroup] = true;
+        : rawLateInterest > 0 && !displayedLateByPaymentGroup[paymentGroup]
+          ? rawLateInterest
+          : 0;
+      if (status !== "REVERSED" && displayedLateInterest > 0) {
+        displayedLateByPaymentGroup[paymentGroup] = true;
+      }
       const discountAmount = Number(t.discountAmount) || 0;
       const totalAmount = Number(t.totalAmount) || (Number(t.amount) || 0) + displayedLateInterest - discountAmount;
       return {
         ...t,
+        status,
+        reversedByName: t.reversed_by ? (userById[Number(t.reversed_by)] || `Admin #${t.reversed_by}`) : null,
         latePaymentInterest: displayedLateInterest,
         displayedLatePaymentInterest: displayedLateInterest,
         totalAmount: round2(totalAmount),
@@ -1282,21 +1308,25 @@ const addTranzaction = async (req: Request, res: Response) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ESTORNO FORMAL — só ADMIN (userRole 0); motivo obrigatório; tudo transaccional
+// ESTORNO FORMAL — ADMIN da empresa (userRole 1) ou SuperAdmin (userRole 0);
+// motivo obrigatório; reversão atómica de prestações (incl. overpay), crédito,
+// recibo AT, extrato bancário, caixa diário e partidas dobradas.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const reverseTranzaction = async (req: Request, res: Response) => {
   const decoded = decodeJwt(req);
-  if (Number(decoded.userRole) !== 0) {
+  const userRole = Number(decoded.userRole);
+  if (userRole !== 0 && userRole !== 1) {
     return res.status(403).json({
       success: false,
       code: "FORBIDDEN",
-      message: "Apenas Administradores podem anular pagamentos.",
+      message: "Apenas Administradores podem estornar pagamentos.",
     });
   }
 
   const { id } = req.params;
   const reason = String(req.body?.reason || "").trim();
+  const notifyCustomer = Boolean(req.body?.notifyCustomer);
   if (reason.length < 10) {
     return res.status(400).json({
       success: false,
@@ -1307,7 +1337,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
 
   try {
     const result = await db.transaction(async (t: Transaction) => {
-      // Transacção com lock
+      // 1. Transacção com lock exclusivo
       const tranzaction: any = await TranzactionModel.findByPk(Number(id), {
         lock: t.LOCK.UPDATE,
         transaction: t,
@@ -1315,18 +1345,84 @@ const reverseTranzaction = async (req: Request, res: Response) => {
       if (!tranzaction) {
         throw { http: 404, payload: { success: false, message: "Pagamento não encontrado." } };
       }
-      if (String(tranzaction.getDataValue("status")) === "REVERSED") {
+
+      const txCompanyId = Number(tranzaction.getDataValue("companyId"));
+      // Isolamento multi-empresa: Admin (role 1) só pode estornar pagamentos da sua própria empresa
+      if (userRole === 1 && decoded.companyId && Number(decoded.companyId) !== txCompanyId) {
         throw {
-          http: 409,
-          payload: { success: false, code: "ALREADY_REVERSED", message: "Este pagamento já foi anulado." },
+          http: 403,
+          payload: { success: false, code: "FORBIDDEN_TENANT", message: "Sem permissão para estornar pagamentos de outra instituição." },
         };
       }
 
-      const amortizationLoanId = Number(tranzaction.getDataValue("amortizationLoanId"));
-      const amount = round2(num(tranzaction.getDataValue("amount")));
-      const lateCharged = round2(num(tranzaction.getDataValue("latePaymentInterest")));
+      if (String(tranzaction.getDataValue("status") || "CONFIRMED").toUpperCase() === "REVERSED") {
+        throw {
+          http: 409,
+          payload: { success: false, code: "ALREADY_REVERSED", message: "Este pagamento já foi estornado anteriormente." },
+        };
+      }
 
-      // Prestação com lock — devolve ao estado anterior ao pagamento
+      // 2. Guarda: pagamento pertencente a uma renovação de contrato já concluída
+      try {
+        const { LoanRenewalModel } = await import("../database/models/LoanRenewalModel");
+        const linkedRenewal: any = await LoanRenewalModel.findOne({
+          where: { tranzactionId: Number(id) },
+          transaction: t,
+        });
+        if (linkedRenewal) {
+          throw {
+            http: 409,
+            payload: {
+              success: false,
+              code: "RENEWAL_PAYMENT_REVERSAL_BLOCKED",
+              message: "Este pagamento está vinculado a uma renovação de contrato já concluída e não pode ser estornado directamente.",
+            },
+          };
+        }
+      } catch (renErr: any) {
+        if (renErr?.http) throw renErr;
+        /* tabela loan_renewals indisponível — segue */
+      }
+
+      // 3. Guarda: crédito a favor (overpay) gerado por este pagamento já foi consumido?
+      try {
+        const generatedCredits: any[] = await CustomerCreditModel.findAll({
+          where: { source_payment_id: Number(id) },
+          transaction: t,
+        });
+        const consumedCredit = generatedCredits.find((c: any) => {
+          const st = String(c.getDataValue("status") || "").toUpperCase();
+          const amt = round2(num(c.getDataValue("amount")));
+          const rem = round2(num(c.getDataValue("remaining_amount")));
+          return st === "USED" || (st === "ACTIVE" && rem < amt - 0.01);
+        });
+        if (consumedCredit) {
+          throw {
+            http: 409,
+            payload: {
+              success: false,
+              code: "CREDIT_ALREADY_CONSUMED",
+              message: "O excedente (crédito a favor) gerado por este pagamento já foi utilizado noutra prestação.",
+            },
+          };
+        }
+      } catch (credErr: any) {
+        if (credErr?.http) throw credErr;
+      }
+
+      const amortizationLoanId = Number(tranzaction.getDataValue("amortizationLoanId"));
+      const loanId = Number(tranzaction.getDataValue("loanId"));
+      const customerId = Number(tranzaction.getDataValue("customerId")) || null;
+      const accountNumber = Number(tranzaction.getDataValue("accountNumber"));
+      const amount = round2(num(tranzaction.getDataValue("amount")));
+      const totalAmountVal = round2(num(tranzaction.getDataValue("totalAmount")) || amount);
+      const lateCharged = round2(num(tranzaction.getDataValue("latePaymentInterest")));
+      const paymentMethodCode = Number(tranzaction.getDataValue("paymentMethod")) || 1;
+      const originalRef = String(tranzaction.getDataValue("tranzactionReference") || "").trim();
+      const paymentDate = String(tranzaction.getDataValue("paymentDate") || "").slice(0, 10);
+      const originalBankAccountId = Number(tranzaction.getDataValue("bank_account_id")) || 0;
+
+      // 4. Prestação principal com lock
       const installment: any = await AmorizationLoanModel.findByPk(amortizationLoanId, {
         lock: t.LOCK.UPDATE,
         transaction: t,
@@ -1335,24 +1431,51 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         throw { http: 404, payload: { success: false, message: "Prestação da transacção não encontrada." } };
       }
 
+      // Ler alocações ANTES de destruir (para reverter também prestações abatidas por overpay)
+      const allAllocations: any[] = await PaymentAllocationModel.findAll({
+        where: { payment_id: Number(id) },
+        transaction: t,
+      });
+
+      const overpayByAmort = new Map<number, number>();
+      let allocInterestTotal = 0;
+      let allocCapitalTotal = 0;
+      for (const alloc of allAllocations) {
+        const aId = Number(alloc.getDataValue("amortization_loan_id"));
+        const comp = String(alloc.getDataValue("component") || "");
+        const aVal = round2(num(alloc.getDataValue("amount")));
+        if (comp === "INTEREST") allocInterestTotal = round2(allocInterestTotal + aVal);
+        if (comp === "CAPITAL") allocCapitalTotal = round2(allocCapitalTotal + aVal);
+        if (aId && aId !== amortizationLoanId && aVal > 0) {
+          overpayByAmort.set(aId, round2((overpayByAmort.get(aId) || 0) + aVal));
+        }
+      }
+
       const installmentValue = round2(num(installment.getDataValue("installment")));
       const paidAmount = round2(num(installment.getDataValue("paidAmount")));
+      const prevInstallmentStatus = Number(installment.getDataValue("status"));
+      const prevMoraAmount = round2(num(installment.getDataValue("mora_amount")));
       const paidTowardsBalance = round2(Math.max(0, subMoney(amount, lateCharged)));
       const newPaid = round2(Math.max(0, paidAmount - paidTowardsBalance));
       const newStatus = newPaid <= 0 ? 0 : moneyGte(newPaid, installmentValue) ? 1 : -1;
+      const newMoraAmount = round2(Math.max(0, prevMoraAmount - lateCharged));
+      const reversedAt = new Date();
 
-      // Transacção → REVERSED (nunca editar valores; estado por campo status)
+      // 5. Transacção → REVERSED + active_ref = NULL (liberta a referência para o cliente certo)
       await tranzaction.update(
         {
           status: "REVERSED",
           reversed_by: Number(decoded.id) || null,
+          reversed_at: reversedAt,
           reversal_reason: reason,
+          active_ref: null,
         },
         { transaction: t }
       );
 
-      // Recibo original → ANULADO (nunca apagar; o PDF mantém-se para trilha)
+      // 6. Recibo original → ANULADO (nunca apagar; conformidade AT Moçambique)
       let reciboOriginalId: number | null = null;
+      let reciboOriginalNumero: string | null = null;
       try {
         const reciboOriginal: any = await ReciboModel.findOne({
           where: { tranzactionId: Number(id) },
@@ -1360,6 +1483,7 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         });
         if (reciboOriginal) {
           reciboOriginalId = Number(reciboOriginal.getDataValue("id"));
+          reciboOriginalNumero = String(reciboOriginal.getDataValue("numero") || "");
           await reciboOriginal.update(
             { status: "ANULADO", annulment_reason: reason },
             { transaction: t }
@@ -1367,20 +1491,116 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         }
       } catch { /* tabela recibo indisponível */ }
 
-      // Restaura a prestação
+      // 7. Restaura a prestação principal + dívida parcial
       await installment.update(
         {
           status: newStatus,
           paidAmount: newPaid,
           remainingBalance: newPaid <= 0 ? installmentValue : round2(installmentValue - newPaid),
+          ...(lateCharged > 0 ? { mora_amount: newMoraAmount } : {}),
         },
         { transaction: t }
       );
 
-      // Alocações do pagamento estornadas
+      const { DebtModel } = await import("../database/models/DebtModel");
+      const syncInstallmentDebt = async (
+        targetAmortId: number,
+        targetInstallmentValue: number,
+        targetNewPaid: number,
+        targetNewStatus: number,
+        targetCustomerId: number | null
+      ) => {
+        if (targetNewStatus === 1) {
+          await DebtModel.destroy({ where: { amortisationId: targetAmortId }, transaction: t });
+        } else {
+          const debtAmount = round2(Math.max(0, targetInstallmentValue - targetNewPaid));
+          const existingDebt: any = await DebtModel.findOne({
+            where: { amortisationId: targetAmortId },
+            transaction: t,
+          });
+          if (existingDebt) {
+            await DebtModel.update(
+              { debtAmount },
+              { where: { id: existingDebt.getDataValue("id") }, transaction: t }
+            );
+          } else if (debtAmount > 0) {
+            await DebtModel.create(
+              {
+                companyId: txCompanyId,
+                customerId: targetCustomerId || installment.getDataValue("customerId"),
+                accountNumber: String(accountNumber),
+                loanId,
+                amortisationId: targetAmortId,
+                debtAmount,
+                updatedBy: `Estorno por admin #${decoded.id}`,
+                dateInserted: new Date().toISOString().slice(0, 10),
+              },
+              { transaction: t }
+            );
+          }
+        }
+      };
+
+      await syncInstallmentDebt(amortizationLoanId, installmentValue, newPaid, newStatus, customerId);
+
+      // 8. Reverter prestações seguintes afectadas por excedente (overpay)
+      const reversedExtraInstallments: Array<{ amortizationLoanId: number; amount: number; newPaid: number; newStatus: number }> = [];
+      for (const [extraAmortId, extraVal] of overpayByAmort.entries()) {
+        const extraInst: any = await AmorizationLoanModel.findByPk(extraAmortId, {
+          lock: t.LOCK.UPDATE,
+          transaction: t,
+        });
+        if (!extraInst) continue;
+        const extraInstValue = round2(num(extraInst.getDataValue("installment")));
+        const extraPrevPaid = round2(num(extraInst.getDataValue("paidAmount")));
+        const extraNewPaid = round2(Math.max(0, extraPrevPaid - extraVal));
+        const extraNewStatus = extraNewPaid <= 0 ? 0 : moneyGte(extraNewPaid, extraInstValue) ? 1 : -1;
+        await extraInst.update(
+          {
+            status: extraNewStatus,
+            paidAmount: extraNewPaid,
+            remainingBalance: extraNewPaid <= 0 ? extraInstValue : round2(extraInstValue - extraNewPaid),
+          },
+          { transaction: t }
+        );
+        await syncInstallmentDebt(
+          extraAmortId,
+          extraInstValue,
+          extraNewPaid,
+          extraNewStatus,
+          Number(extraInst.getDataValue("customerId")) || customerId
+        );
+        reversedExtraInstallments.push({
+          amortizationLoanId: extraAmortId,
+          amount: extraVal,
+          newPaid: extraNewPaid,
+          newStatus: extraNewStatus,
+        });
+      }
+
+      // 9. Alocações do pagamento estornadas
       await PaymentAllocationModel.destroy({ where: { payment_id: Number(id) }, transaction: t });
 
-      // Mora: devolve accruals CHARGED cobrados por este pagamento a ACCRUED
+      // 10. Reabrir empréstimo se estava Liquidado (status = 3) e voltou a ter prestações em aberto
+      let loanReopened = false;
+      if (loanId) {
+        const loan: any = await LoanModel.findByPk(loanId, {
+          lock: t.LOCK.UPDATE,
+          transaction: t,
+        });
+        if (loan && Number(loan.getDataValue("status")) === 3) {
+          const unpaidCount = await AmorizationLoanModel.count({
+            where: { loanId, status: { [Op.ne]: 1 } },
+            transaction: t,
+          });
+          if (unpaidCount > 0) {
+            await loan.update({ status: 1 }, { transaction: t });
+            loanReopened = true;
+          }
+        }
+      }
+
+      // 11. Mora: devolve accruals CHARGED cobrados por este pagamento a ACCRUED
       if (lateCharged > 0) {
         await db.query(
           `UPDATE late_accruals
@@ -1399,128 +1619,185 @@ const reverseTranzaction = async (req: Request, res: Response) => {
         );
       }
 
-      // Crédito a favor gerado por este pagamento (overpay) → anula
+      // 12. Crédito a favor gerado por este pagamento (overpay) → anula
       await CustomerCreditModel.update(
-        { status: "CANCELLED" },
+        { status: "CANCELLED", remaining_amount: 0 },
         { where: { source_payment_id: Number(id), status: "ACTIVE" }, transaction: t }
       );
 
-      // ── SALDO DA CONTA DE DESTINO: decrement no mesmo commit do estorno ──
-      // (o dinheiro "sai" da conta onde o pagamento tinha entrado)
-      const originalBankAccountId = Number(tranzaction.getDataValue("bank_account_id")) || 0;
+      // 13. SALDO DA CONTA DE DESTINO + EXTRATO BANCÁRIO (bank_transactions) no mesmo commit
+      let bankNewBalance: number | null = null;
       if (originalBankAccountId) {
-        const { AccountModel } = await import("../database/models/AccountModel");
-        await AccountModel.decrement("balance", {
-          by: amount,
-          where: { id: originalBankAccountId },
-          transaction: t,
-        });
+        const { debitAccountInTransaction } = await import("../services/treasuryService");
+        try {
+          const debitRes = await debitAccountInTransaction({
+            companyId: txCompanyId,
+            accountId: originalBankAccountId,
+            amount: totalAmountVal,
+            description: `Estorno do pagamento #${id} (Conta #${accountNumber}) — ${reason}`,
+            userId: Number(decoded.id) || null,
+            referenceType: "tranzactions",
+            referenceId: Number(id),
+            transaction: t,
+          });
+          bankNewBalance = debitRes.newBalance;
+        } catch (debitErr: any) {
+          // Se a conta antiga foi removida, regista aviso sem impedir estorno contabilístico
+          if (debitErr?.code !== "ACCOUNT_NOT_FOUND") throw debitErr;
+        }
         await AuditLogModel.create(
           {
             user_id: Number(decoded.id) || null,
-            company_id: tranzaction.getDataValue("companyId"),
+            company_id: txCompanyId,
             ip: clientIpOf(req),
             action: "BANK_ACCOUNT_DEBIT",
             entity: "accounts",
             entity_id: originalBankAccountId,
             before_data: null,
-            after_data: { tranzactionId: Number(id), amount },
+            after_data: { tranzactionId: Number(id), amount: totalAmountVal, newBalance: bankNewBalance, reason },
           },
           { transaction: t }
         );
       }
 
-      // Dívida parcial (se a prestação voltou a dever)
-      const { DebtModel } = await import("../database/models/DebtModel");
-      if (newStatus === 1) {
-        await DebtModel.destroy({ where: { amortisationId: amortizationLoanId }, transaction: t });
-      } else {
-        const debtAmount = round2(installmentValue - newPaid);
-        const existingDebt: any = await DebtModel.findOne({
-          where: { amortisationId: amortizationLoanId },
-          transaction: t,
-        });
-        if (existingDebt) {
-          await DebtModel.update(
-            { debtAmount },
-            { where: { id: existingDebt.getDataValue("id") }, transaction: t }
-          );
-        } else {
-          await DebtModel.create(
-            {
-              companyId: tranzaction.getDataValue("companyId"),
-              customerId: tranzaction.getDataValue("customerId") || installment.getDataValue("customerId"),
-              accountNumber: String(tranzaction.getDataValue("accountNumber")),
-              loanId: tranzaction.getDataValue("loanId"),
-              amortisationId: amortizationLoanId,
-              debtAmount,
-              updatedBy: `Estorno por admin #${decoded.id}`,
-              dateInserted: new Date().toISOString().slice(0, 10),
-            },
-            { transaction: t }
-          );
-        }
-      }
-
-      // Auditoria
+      // 14. Auditoria append-only
       await AuditLogModel.create(
         {
           user_id: Number(decoded.id) || null,
-          company_id: tranzaction.getDataValue("companyId"),
+          company_id: txCompanyId,
           ip: clientIpOf(req),
           action: "PAYMENT_REVERSE",
           entity: "tranzactions",
           entity_id: Number(id),
-          before_data: { status: "CONFIRMED", paidAmount, installmentStatus: Number(installment.getDataValue("status")) },
-          after_data: { status: "REVERSED", reason, newPaid, newStatus },
+          before_data: {
+            status: "CONFIRMED",
+            amount: totalAmountVal,
+            paidAmount,
+            installmentStatus: prevInstallmentStatus,
+            reference: originalRef,
+          },
+          after_data: {
+            status: "REVERSED",
+            reason,
+            newPaid,
+            newStatus,
+            loanReopened,
+            reversedExtraInstallments,
+            reciboOriginalId,
+            reciboOriginalNumero,
+          },
         },
         { transaction: t }
       );
 
       return {
         tranzactionId: Number(id),
+        companyId: txCompanyId,
+        loanId,
+        amortizationLoanId,
+        customerId,
+        accountNumber,
+        amountReversed: totalAmountVal,
+        capitalReversed: allocCapitalTotal > 0 ? allocCapitalTotal : round2(Math.max(0, totalAmountVal - lateCharged - allocInterestTotal)),
+        interestReversed: allocInterestTotal,
+        lateReversed: lateCharged,
+        paymentMethodCode,
+        treasuryMethod: methodToTreasury(paymentMethodCode),
+        paymentDate,
+        originalRef,
         newPaid,
         newStatus,
-        lateReversed: lateCharged,
+        loanReopened,
+        reversedExtraInstallments,
         reciboOriginalId,
-        bankAccountId: Number(tranzaction.getDataValue("bank_account_id")) || null,
+        reciboOriginalNumero,
+        bankAccountId: originalBankAccountId || null,
+        bankNewBalance,
+        reversedAt,
+        reapplyDraft: {
+          amount: totalAmountVal,
+          paymentMethod: paymentMethodCode,
+          paymentDate,
+          tranzactionReference: originalRef,
+          bankAccountId: originalBankAccountId || null,
+        },
       };
     });
 
-    // ── Pós-commit: movimento de SAÍDA no caixa (best-effort) ──
+    // ── Pós-commit 1: movimento de SAÍDA (ESTORNO) no caixa (best-effort) ──
     try {
       const { registerMovement } = await import("../services/treasuryService");
-      const amountReversed = round2(num(req.body?.amount) || 0);
-      if (amountReversed > 0) {
+      if (result.amountReversed > 0) {
         await registerMovement({
-          companyId: Number(req.body?.companyId),
+          companyId: result.companyId,
           userId: Number(decoded.id) || null,
           type: "SAIDA",
-          category: "REEMBOLSO",
-          amount: amountReversed,
-          paymentMethod: "CASH",
-          description: `Estorno do pagamento #${result.tranzactionId} — ${reason}`,
-          reference: `REV-${result.tranzactionId}`,
-          loanId: null,
-          amortizationLoanId: null,
+          category: "ESTORNO",
+          amount: result.amountReversed,
+          paymentMethod: result.treasuryMethod,
+          bankAccountId: result.bankAccountId,
+          description: `Estorno do pagamento #${result.tranzactionId} (Conta #${result.accountNumber}) — ${reason}`,
+          reference: { type: "payment_reversal", id: result.tranzactionId },
+          loanId: result.loanId || null,
+          amortizationLoanId: result.amortizationLoanId || null,
           tranzactionId: result.tranzactionId,
-          customerId: null,
+          customerId: result.customerId,
           automatic: true,
-        } as any);
+          // Conta bancária já debitada atomicamente via debitAccountInTransaction
+          skipAccountLedger: true,
+          // Permite estorno mesmo fora do expediente (cai no caixa do sistema se fechado)
+          allowWithoutOpenRegister: true,
+        });
       }
     } catch (cashError: any) {
       console.error("[CAIXA] Falha ao registar SAÍDA do estorno:", cashError?.message || cashError);
     }
 
+    // ── Pós-commit 2: Razão Contabilístico (Partidas Dobradas Inversas) ──
+    try {
+      const { recordReversalLedger } = await import("../services/generalLedgerService");
+      await recordReversalLedger({
+        companyId: result.companyId,
+        tranzactionId: result.tranzactionId,
+        loanId: result.loanId,
+        capital: result.capitalReversed,
+        interest: result.interestReversed,
+        lateInterest: result.lateReversed,
+        paymentMethod: result.treasuryMethod,
+        bankAccountId: result.bankAccountId,
+        reason,
+        userId: Number(decoded.id) || undefined,
+      });
+    } catch (ledgerError: any) {
+      console.error("[GeneralLedger] Falha ao lançar partidas dobradas de estorno:", ledgerError?.message || ledgerError);
+    }
+
+    // ── Pós-commit 3: Notificação interna opcional ao mutuário ──
+    if (notifyCustomer && result.customerId) {
+      try {
+        await NotificationModel.create({
+          companyId: result.companyId,
+          recipientType: "customer",
+          recipientId: result.customerId,
+          title: "Estorno de Pagamento",
+          message: `O registo de pagamento no valor de ${result.amountReversed.toLocaleString("pt-MZ", { minimumFractionDigits: 2 })} MZN (ref. ${result.originalRef || "#" + result.tranzactionId}) foi anulado pela administração. Motivo: ${reason}.`,
+          type: "warning",
+          isRead: false,
+        } as any);
+      } catch (notifErr: any) {
+        console.warn("[reverseTranzaction] Aviso ao notificar mutuário:", notifErr?.message || notifErr);
+      }
+    }
+
     return res.status(200).json({
       success: true,
-      message: "Pagamento anulado (estorno) com sucesso.",
+      message: "Pagamento estornado com sucesso. A referência encontra-se livre para reaplicação.",
       result,
     });
   } catch (error: any) {
     if (error?.http && error?.payload) return res.status(error.http).json(error.payload);
     console.error("[reverseTranzaction] Erro:", error?.message || error);
-    return res.status(500).json({ success: false, message: "Erro ao anular o pagamento." });
+    return res.status(500).json({ success: false, message: "Erro ao estornar o pagamento." });
   }
 };
 

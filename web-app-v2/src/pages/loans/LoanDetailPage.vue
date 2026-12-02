@@ -185,8 +185,23 @@
 
               <template v-slot:body-cell-amount="props">
                 <q-td :props="props" class="text-right">
-                  <div class="text-weight-bold">{{ money(props.row.amount) }}</div>
-                  <div v-if="Number(props.row.discountAmount) > 0" class="text-caption text-teal" style="font-size: 10px">
+                  <div
+                    class="text-weight-bold"
+                    :class="isReversed(props.row) ? 'text-grey-6 text-strike' : ''"
+                  >
+                    {{ money(props.row.amount) }}
+                  </div>
+                  <q-badge
+                    v-if="isReversed(props.row)"
+                    color="red-1"
+                    text-color="negative"
+                    class="text-weight-bold q-mt-xs"
+                    style="font-size: 9px; border: 1px solid #fca5a5"
+                  >
+                    ESTORNADO
+                    <q-tooltip v-if="props.row.reversal_reason">{{ props.row.reversal_reason }}</q-tooltip>
+                  </q-badge>
+                  <div v-else-if="Number(props.row.discountAmount) > 0" class="text-caption text-teal" style="font-size: 10px">
                     − {{ money(props.row.discountAmount) }} desconto
                   </div>
                 </q-td>
@@ -271,7 +286,7 @@
                       <q-tooltip>Re-imprimir com o layout actual (mantém o número e o hash)</q-tooltip>
                     </q-btn>
                     <q-btn
-                      v-else
+                      v-else-if="!isReversed(props.row)"
                       flat
                       round
                       dense
@@ -282,6 +297,18 @@
                       @click="emitirRecibo(props.row)"
                     >
                       <q-tooltip>Emitir recibo deste pagamento</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="canReverse && !isReversed(props.row)"
+                      flat
+                      round
+                      dense
+                      size="sm"
+                      icon="undo"
+                      color="negative"
+                      @click="abrirEstorno(props.row)"
+                    >
+                      <q-tooltip>Estornar este pagamento (Admin)</q-tooltip>
                     </q-btn>
                   </div>
                 </q-td>
@@ -433,6 +460,14 @@
 
     <!-- ═══════ VISUALIZADOR DE RECIBO ═══════ -->
     <ReciboViewerDialog v-model="viewerOpen" :recibo="viewerRecibo" />
+
+    <!-- ═══════ MODAL DE ESTORNO (ADMIN) ═══════ -->
+    <ReversePaymentDialog
+      v-model="reverseOpen"
+      :payment="pagamentoParaEstornar"
+      :allow-reapply="false"
+      @reversed="carregar(true)"
+    />
   </div>
 </template>
 
@@ -445,6 +480,7 @@ import { useAuthStore } from '@/stores/auth'
 import { formatMoney, formatDateShort, formatInterestRate, getInitials } from '@/utils/formatters'
 import { useWalletsStore } from '@/stores/wallets'
 import ReciboViewerDialog from '@/components/recibos/ReciboViewerDialog.vue'
+import ReversePaymentDialog from '@/components/payments/ReversePaymentDialog.vue'
 
 /**
  * DETALHE DO CRÉDITO
@@ -471,6 +507,18 @@ const tab = ref('pagamentos')
 
 const viewerOpen = ref(false)
 const viewerRecibo = ref(null)
+const reverseOpen = ref(false)
+const pagamentoParaEstornar = ref(null)
+const canReverse = computed(() => authStore.isAdmin || Number(authStore.userRole) === 0)
+const isReversed = (p) => String(p?.status || 'CONFIRMED').toUpperCase() === 'REVERSED'
+function abrirEstorno(pagamento) {
+  pagamentoParaEstornar.value = {
+    ...pagamento,
+    customerName: cliente.value?.nome || cliente.value?.customerName || '',
+    accountNumber: pagamento.accountNumber || cliente.value?.accountNumber || credito.value?.accountNumber
+  }
+  reverseOpen.value = true
+}
 const classifyOpen = ref(false)
 const classifyWalletId = ref(null)
 const classifying = ref(false)

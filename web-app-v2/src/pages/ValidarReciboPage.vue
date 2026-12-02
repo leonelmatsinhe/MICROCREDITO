@@ -168,6 +168,7 @@ const titulo = computed(() => {
   if (loading.value) return ehEntrega.value ? 'A validar comprovativo…' : 'A validar recibo…'
   if (resultado.value) {
     if (ehEntrega.value) return valido.value ? 'COMPROVATIVO VÁLIDO' : 'COMPROVATIVO NÃO CONFIRMADO'
+    if (resultado.value.anulado || resultado.value.status === 'ANULADO') return 'RECIBO ANULADO (ESTORNO)'
     return valido.value ? 'RECIBO VÁLIDO' : 'RECIBO NÃO CONFIRMADO'
   }
   return ehEntrega.value ? 'Validação de comprovativo' : 'Validação de recibo'

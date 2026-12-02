@@ -24,7 +24,7 @@ const money_1 = require("../utils/money");
  * Devolve também o detalhe por método para diagnóstico rápido.
  */
 const reconcileDay = (companyId, date) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f, _g;
     const dayStart = `${date} 00:00:00`;
     const dayEnd = `${date} 23:59:59`;
     // 1) Transacções CONFIRMED do dia (por paymentDate — data efectiva do pagamento)
@@ -50,8 +50,19 @@ const reconcileDay = (companyId, date) => __awaiter(void 0, void 0, void 0, func
       WHERE companyId = ? AND type = 'ENTRADA'
         AND createdAt BETWEEN ? AND ?
         AND (category IN ('REEMBOLSO','JUROS_MORA','TAXA_ADMIN') OR referenceType LIKE 'payment%')`, { replacements: [companyId, dayStart, dayEnd] });
-    const mvCount = Number((_a = mvRows[0]) === null || _a === void 0 ? void 0 : _a.n) || 0;
-    const mvTotal = (0, money_1.round2)((0, money_1.num)((_b = mvRows[0]) === null || _b === void 0 ? void 0 : _b.total));
+    // 2.b) Abater SAÍDAS de ESTORNO referentes a pagamentos realizados neste mesmo dia
+    // (se um pagamento de hoje foi estornado hoje, o líquido de caixa do dia é 0,
+    // igual às transacções CONFIRMED do dia; estornos de dias anteriores não distorcem hoje).
+    const [revMvRows] = yield db_1.db.query(`SELECT COALESCE(SUM(m.amount),0) AS total, COUNT(*) AS n
+       FROM cash_movements m
+       INNER JOIN tranzactions t ON t.id = m.tranzactionId AND t.companyId = m.companyId
+      WHERE m.companyId = ? AND m.type = 'SAIDA'
+        AND (m.category = 'ESTORNO' OR m.referenceType = 'payment_reversal')
+        AND t.paymentDate = ?`, { replacements: [companyId, date] });
+    const revCount = Number((_a = revMvRows[0]) === null || _a === void 0 ? void 0 : _a.n) || 0;
+    const revTotal = (0, money_1.round2)((0, money_1.num)((_b = revMvRows[0]) === null || _b === void 0 ? void 0 : _b.total));
+    const mvCount = Math.max(0, (Number((_c = mvRows[0]) === null || _c === void 0 ? void 0 : _c.n) || 0) - revCount);
+    const mvTotal = (0, money_1.round2)((0, money_1.num)((_d = mvRows[0]) === null || _d === void 0 ? void 0 : _d.total) - revTotal);
     // 3) Recibos dos PAGAMENTOS do dia (não anulados) — por tranzactionId das
     // transacções confirmadas do dia. Não conta recibos de outras origens
     // (ex.: recibos gerados retroactivamente ou de operações não-pagamento).
@@ -63,8 +74,8 @@ const reconcileDay = (companyId, date) => __awaiter(void 0, void 0, void 0, func
           SELECT id FROM tranzactions
            WHERE companyId = ? AND status = 'CONFIRMED' AND paymentDate = ?
         )`, { replacements: [companyId, companyId, date] });
-    const recCount = Number((_c = recRows[0]) === null || _c === void 0 ? void 0 : _c.n) || 0;
-    const recTotal = (0, money_1.round2)((0, money_1.num)((_d = recRows[0]) === null || _d === void 0 ? void 0 : _d.total));
+    const recCount = Number((_e = recRows[0]) === null || _e === void 0 ? void 0 : _e.n) || 0;
+    const recTotal = (0, money_1.round2)((0, money_1.num)((_f = recRows[0]) === null || _f === void 0 ? void 0 : _f.total));
     const diffMov = (0, money_1.round2)(mvTotal - txTotal);
     const diffRec = (0, money_1.round2)(recTotal - txTotal);
     // ── POR CONTA DE DESTINO (bank_account_id → accounts) ──
@@ -83,7 +94,7 @@ const reconcileDay = (companyId, date) => __awaiter(void 0, void 0, void 0, func
             const [sumRows] = yield db_1.db.query(`SELECT COALESCE(SUM(totalAmount),0) AS total FROM tranzactions
           WHERE companyId = ? AND status = 'CONFIRMED'
             AND bank_account_id = ? AND paymentDate = ?`, { replacements: [companyId, Number(acc.id), date] });
-            const txTotalAcc = (0, money_1.round2)((0, money_1.num)((_e = sumRows[0]) === null || _e === void 0 ? void 0 : _e.total));
+            const txTotalAcc = (0, money_1.round2)((0, money_1.num)((_g = sumRows[0]) === null || _g === void 0 ? void 0 : _g.total));
             // Só lista contas com movimento no dia (relatório enxuto)
             if (txTotalAcc === 0)
                 continue;
@@ -96,7 +107,7 @@ const reconcileDay = (companyId, date) => __awaiter(void 0, void 0, void 0, func
             });
         }
     }
-    catch ( /* accounts indisponível → secção omitida */_f) { /* accounts indisponível → secção omitida */ }
+    catch ( /* accounts indisponível → secção omitida */_h) { /* accounts indisponível → secção omitida */ }
     return {
         date,
         tranzactions: { count: txCount, total: txTotal, byMethod },

@@ -227,19 +227,30 @@ const validar = async (req: Request, res: Response) => {
     }
 
     const empresa: any = (await CompanyModel.findByPk(Number(recibo.companyId), { raw: true })) || {};
+    const statusRecibo = String(recibo.status || "EMITIDO").toUpperCase();
+    const isAnulado = statusRecibo === "ANULADO";
+    const valido = hashBate && !isAnulado;
 
     return res.status(200).json({
       success: true,
-      valido: hashBate,
-      message: hashBate
-        ? `Recibo válido — emitido electronicamente pela ${empresa.companyName || "Mais Mola"}.`
-        : "Hash não corresponde ao recibo indicado.",
+      valido,
+      anulado: isAnulado,
+      status: statusRecibo,
+      annulment_reason: recibo.annulment_reason || null,
+      message: isAnulado
+        ? `RECIBO ANULADO (ESTORNO) — Este comprovativo foi formalmente anulado pela ${empresa.companyName || "instituição"}${recibo.annulment_reason ? ` (${recibo.annulment_reason})` : ""}.`
+        : hashBate
+          ? `Recibo válido — emitido electronicamente pela ${empresa.companyName || "Mais Mola"}.`
+          : "Hash não corresponde ao recibo indicado.",
       software_certification: selado?.software_certification || SOFTWARE_CERTIFICATION,
       result: {
         numero: recibo.numero,
         serie: recibo.serie,
         ano: recibo.ano,
         sequencia: recibo.sequencia,
+        status: statusRecibo,
+        anulado: isAnulado,
+        annulment_reason: recibo.annulment_reason || null,
         at_validation_code: selado?.at_validation_code || null,
         hash_at: hashRecibo,
         emitido_em: recibo.created_at,

@@ -64,8 +64,22 @@ export const reconcileDay = async (
         AND (category IN ('REEMBOLSO','JUROS_MORA','TAXA_ADMIN') OR referenceType LIKE 'payment%')`,
     { replacements: [companyId, dayStart, dayEnd] }
   );
-  const mvCount = Number((mvRows as any[])[0]?.n) || 0;
-  const mvTotal = round2(num((mvRows as any[])[0]?.total));
+  // 2.b) Abater SAÍDAS de ESTORNO referentes a pagamentos realizados neste mesmo dia
+  // (se um pagamento de hoje foi estornado hoje, o líquido de caixa do dia é 0,
+  // igual às transacções CONFIRMED do dia; estornos de dias anteriores não distorcem hoje).
+  const [revMvRows]: any = await db.query(
+    `SELECT COALESCE(SUM(m.amount),0) AS total, COUNT(*) AS n
+       FROM cash_movements m
+       INNER JOIN tranzactions t ON t.id = m.tranzactionId AND t.companyId = m.companyId
+      WHERE m.companyId = ? AND m.type = 'SAIDA'
+        AND (m.category = 'ESTORNO' OR m.referenceType = 'payment_reversal')
+        AND t.paymentDate = ?`,
+    { replacements: [companyId, date] }
+  );
+  const revCount = Number((revMvRows as any[])[0]?.n) || 0;
+  const revTotal = round2(num((revMvRows as any[])[0]?.total));
+  const mvCount = Math.max(0, (Number((mvRows as any[])[0]?.n) || 0) - revCount);
+  const mvTotal = round2(num((mvRows as any[])[0]?.total) - revTotal);
 
   // 3) Recibos dos PAGAMENTOS do dia (não anulados) — por tranzactionId das
   // transacções confirmadas do dia. Não conta recibos de outras origens

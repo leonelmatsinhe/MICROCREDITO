@@ -133,7 +133,7 @@ const loadAggregations = async (companyId: number, walletIds: number[]): Promise
            SUM(interestRateAmount) AS juros_recebidos,
            SUM(mora_amount) AS mora_recebida
       FROM tranzactions
-     WHERE companyId = ? AND walletId IS NOT NULL
+     WHERE companyId = ? AND walletId IS NOT NULL AND COALESCE(status, 'CONFIRMED') <> 'REVERSED'
      GROUP BY walletId`;
 
   const installmentsQuery = `

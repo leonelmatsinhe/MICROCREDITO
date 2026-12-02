@@ -116,7 +116,7 @@ const loadMoraReceived = (scope) => __awaiter(void 0, void 0, void 0, function* 
     const rows = (yield db_1.db.query(`SELECT amortizationLoanId,
             SUM(COALESCE(NULLIF(mora_amount, 0), latePaymentInterest, 0)) AS mora
        FROM tranzactions
-      WHERE companyId = ? AND walletId = ?
+      WHERE companyId = ? AND walletId = ? AND COALESCE(status, 'CONFIRMED') <> 'REVERSED'
       GROUP BY amortizationLoanId`, { replacements: [scope.companyId, scope.walletId] }))[0];
     const map = new Map();
     rows.forEach((row) => {
@@ -142,7 +142,7 @@ const getPartnerDashboard = (scope, period = {}) => __awaiter(void 0, void 0, vo
       ORDER BY mes ASC`, { replacements: [scope.companyId, scope.walletId] });
     const [receipts] = yield db_1.db.query(`SELECT DATE_FORMAT(paymentDate, '%Y-%m') AS mes, SUM(amount) AS total, COUNT(*) AS n
        FROM tranzactions
-      WHERE companyId = ? AND walletId = ?
+      WHERE companyId = ? AND walletId = ? AND COALESCE(status, 'CONFIRMED') <> 'REVERSED'
         AND paymentDate IS NOT NULL
       GROUP BY mes
       ORDER BY mes ASC`, { replacements: [scope.companyId, scope.walletId] });

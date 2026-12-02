@@ -23,6 +23,7 @@ const db_1 = require("../db");
 exports.CASH_CATEGORIES = [
     "DESEMBOLSO",
     "REEMBOLSO",
+    "ESTORNO",
     "JUROS_MORA",
     "TAXA_ADMIN",
     "ENTREGA_COFRE",
@@ -77,6 +78,7 @@ exports.CASH_DRAWER_OUT_CATEGORIES = [
  * fecho — bloquear estas seria impedir o cumprimento da circular do BM.
  */
 exports.CASH_LIMIT_EXEMPT_CATEGORIES = [
+    "ESTORNO",
     "ENTREGA_COFRE",
     "REFORCO_CAIXA",
     "DEPOSITO_BANCARIO",
@@ -96,6 +98,7 @@ exports.CASH_LIMIT_EXEMPT_CATEGORIES = [
 exports.CASH_CATEGORY_LABELS = {
     DESEMBOLSO: "Desembolso",
     REEMBOLSO: "Reembolso",
+    ESTORNO: "Estorno de pagamento",
     JUROS_MORA: "Juros de mora",
     TAXA_ADMIN: "Taxa administrativa",
     ENTREGA_COFRE: "Entrega ao Cofre",

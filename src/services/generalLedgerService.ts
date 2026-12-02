@@ -301,6 +301,93 @@ export const recordRepaymentLedger = async (params: {
 };
 
 /**
+ * Lançamento Contabilístico Automático: ESTORNO DE PAGAMENTO (Partidas Dobradas Inversas)
+ * Debita carteira/proveitos e Credita a conta de liquidez original.
+ */
+export const recordReversalLedger = async (params: {
+  companyId: number;
+  tranzactionId: number;
+  loanId: number;
+  capital: number;
+  interest: number;
+  lateInterest?: number;
+  paymentMethod: string;
+  bankAccountId?: number | null;
+  reason?: string;
+  userId?: number;
+}): Promise<void> => {
+  try {
+    const {
+      companyId,
+      tranzactionId,
+      loanId,
+      capital,
+      interest,
+      lateInterest = 0,
+      paymentMethod,
+      bankAccountId,
+      reason,
+      userId,
+    } = params;
+    const totalReversed = round2(capital + interest + lateInterest);
+    if (totalReversed <= 0) return;
+
+    const liquidity = await resolveLiquidityAccountCode(paymentMethod, bankAccountId);
+    const lines: JournalLineInput[] = [];
+
+    if (capital > 0) {
+      lines.push({
+        accountCode: "21.1",
+        accountName: "Créditos Concedidos — Carteira Corrente",
+        debit: round2(capital),
+        credit: 0,
+        description: `Estorno de amortização de capital — crédito #${loanId}`,
+      });
+    }
+
+    if (interest > 0) {
+      lines.push({
+        accountCode: "71.1",
+        accountName: "Proveitos de Juros de Empréstimos",
+        debit: round2(interest),
+        credit: 0,
+        description: `Estorno de juros remuneratórios — crédito #${loanId}`,
+      });
+    }
+
+    if (lateInterest > 0) {
+      lines.push({
+        accountCode: "73.1",
+        accountName: "Juros de Mora e Penalizações",
+        debit: round2(lateInterest),
+        credit: 0,
+        description: `Estorno de juros de mora — crédito #${loanId}`,
+      });
+    }
+
+    lines.push({
+      accountCode: liquidity.code,
+      accountName: liquidity.name,
+      debit: 0,
+      credit: round2(totalReversed),
+      description: `Estorno de recebimento — crédito #${loanId}`,
+    });
+
+    await recordJournalEntry({
+      companyId,
+      eventType: "AJUSTE",
+      description: `Estorno de pagamento #${tranzactionId} — crédito #${loanId}${reason ? ` (${reason})` : ""}`,
+      referenceType: "tranzactions",
+      referenceId: tranzactionId,
+      createdBy: userId,
+      lines,
+    });
+  } catch (err: any) {
+    console.error("[GeneralLedger] Falha ao registar lançamento de estorno:", err?.message || err);
+  }
+};
+
+/**
  * Lançamento Contabilístico Automático: DESPESA ADMINISTRATIVA (OPEX)
  */
 export const recordExpenseLedger = async (params: {

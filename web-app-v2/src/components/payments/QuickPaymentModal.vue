@@ -86,6 +86,25 @@
 
         <!-- FORMULÁRIO NORMAL -->
         <template v-else>
+          <!-- BANNER DE REAPLICAÇÃO APÓS ESTORNO -->
+          <q-banner
+            v-if="initialDraft"
+            dense
+            rounded
+            class="bg-blue-1 text-blue-10 q-mb-md"
+            style="border: 1px solid #93c5fd; font-size: 11.5px"
+          >
+            <template v-slot:avatar>
+              <q-icon name="swap_horiz" color="blue-8" size="22px" />
+            </template>
+            <div class="text-weight-bold">Reaplicação de pagamento estornado</div>
+            <div>
+              Seleccione o <strong>mutuário correcto</strong> abaixo. O montante
+              (<strong>{{ formatMoney(initialDraft.amount) }}</strong>) e a referência
+              (<strong>{{ initialDraft.tranzactionReference || '—' }}</strong>) já estão pré-preenchidos.
+            </div>
+          </q-banner>
+
           <!-- 1. PESQUISA INTELIGENTE DO MUTUÁRIO -->
           <div class="section-badge q-mb-xs">1. Identificação do Mutuário</div>
           <q-select
@@ -477,7 +496,8 @@ import ReciboViewerDialog from '@/components/recibos/ReciboViewerDialog.vue'
 import ThermalReceiptDialog from '@/components/recibos/ThermalReceiptDialog.vue'
 
 const props = defineProps({
-  modelValue: { type: Boolean, default: false }
+  modelValue: { type: Boolean, default: false },
+  initialDraft: { type: Object, default: null }
 })
 
 const emit = defineEmits(['update:modelValue', 'payment-success'])
@@ -540,6 +560,31 @@ watch(isOpen, async (val) => {
       if (bankStore.reembolsoAccounts?.length > 0) {
         form.value.bankAccountId = bankStore.reembolsoAccounts[0].id
       }
+    }
+    // Se veio de um estorno ("Registar no Cliente Correcto"), pré-preenche dados do comprovativo
+    if (props.initialDraft) {
+      const d = props.initialDraft
+      if (Number(d.amount) > 0) {
+        amountMode.value = 'custom'
+        form.value.amount = Number(d.amount)
+      }
+      if (d.tranzactionReference) {
+        form.value.tranzactionReference = String(d.tranzactionReference)
+      }
+      // Se o pagamento original tinha referência manual (Banco/E-Mola/M-Pesa já pago),
+      // usa o canal com campo de referência (3) salvo se for Numerário (1)
+      const origMethod = Number(d.paymentMethod)
+      if (origMethod === 1) {
+        form.value.paymentMethod = 1
+      } else if ([3, 4, 5].includes(origMethod)) {
+        form.value.paymentMethod = origMethod
+      } else {
+        form.value.paymentMethod = 3
+      }
+      if (d.bankAccountId) {
+        form.value.bankAccountId = Number(d.bankAccountId)
+      }
+      form.value.notes = 'Reaplicação após estorno de pagamento lançado noutra conta.'
     }
   }
 })

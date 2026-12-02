@@ -552,7 +552,7 @@ const runMigrations = () => __awaiter(void 0, void 0, void 0, function* () {
     yield addColumnIfMissing("cash_registers", "tipo_fechamento", "ENUM('NORMAL','ENTREGA_COFRE','DEPOSITO_BANCARIO','DIVERGENCIA') NULL", results);
     // Tipos OFICIAIS de tesouraria no ENUM de categorias do caixa (superset:
     // mantém todas as categorias anteriores para não quebrar histórico).
-    yield modifyColumnType("cash_movements", "category", "ENUM('DESEMBOLSO','REEMBOLSO','JUROS_MORA','TAXA_ADMIN','ENTREGA_COFRE','REFORCO_CAIXA','DEPOSITO_BANCARIO','DIFERENCA_CAIXA','DEPOSITO_BANCO','LEVANTAMENTO_BANCO','TRANSFERENCIA','INTERNET','LUZ','AGUA','COMBUSTIVEL','RENTABILIDADE','SALARIOS','SALARIO','REUNIAO','TRANSPORTE','MATERIAL','OUTROS') NOT NULL", results);
+    yield modifyColumnType("cash_movements", "category", "ENUM('DESEMBOLSO','REEMBOLSO','ESTORNO','JUROS_MORA','TAXA_ADMIN','ENTREGA_COFRE','REFORCO_CAIXA','DEPOSITO_BANCARIO','DIFERENCA_CAIXA','DEPOSITO_BANCO','LEVANTAMENTO_BANCO','TRANSFERENCIA','INTERNET','LUZ','AGUA','COMBUSTIVEL','RENTABILIDADE','SALARIOS','SALARIO','REUNIAO','TRANSPORTE','MATERIAL','OUTROS') NOT NULL", results);
     yield createTableIfMissing("cash_differences", `CREATE TABLE IF NOT EXISTS cash_differences (
       id INTEGER PRIMARY KEY AUTO_INCREMENT,
       companyId INTEGER NOT NULL,
@@ -1067,19 +1067,38 @@ const migratePaymentsV2 = (results) => __awaiter(void 0, void 0, void 0, functio
     yield addColumnIfMissing("tranzactions", "idem_key", "VARCHAR(80) NULL", results);
     yield addColumnIfMissing("tranzactions", "status", "VARCHAR(20) NOT NULL DEFAULT 'CONFIRMED'", results);
     yield addColumnIfMissing("tranzactions", "reversed_by", "INT NULL", results);
+    yield addColumnIfMissing("tranzactions", "reversed_at", "DATETIME NULL", results);
     yield addColumnIfMissing("tranzactions", "reversal_reason", "VARCHAR(255) NULL", results);
     yield addColumnIfMissing("tranzactions", "reversed_tranzaction_id", "INT NULL", results);
+    yield addColumnIfMissing("tranzactions", "active_ref", "VARCHAR(120) NULL", results);
     yield addIndexIfMissing("tranzactions", "idx_tranz_idem", ["idem_key"], results);
     yield addIndexIfMissing("tranzactions", "idx_tranz_status", ["status"], results);
-    // ── 4. Unicidade de referência por empresa + método (anti duplo-registo) ──
-    // NOTA: MySQL não suporta índice parcial (WHERE reference IS NOT NULL);
-    // strings vazias são convertidas para NULL na normalização e o índice UNIQUE
-    // do MySQL ignora linhas com NULL na coluna indexada.
+    // ── 4. Unicidade de referência por empresa + método APENAS para CONFIRMED ──
+    // Usa coluna `active_ref` (NULL quando REVERSED) para que após um estorno a
+    // referência M-Pesa/E-Mola/Banco fique imediatamente livre para reaplicação
+    // no cliente correcto, preservando a referência original em `tranzactionReference`.
     try {
         yield db_1.db.query("UPDATE tranzactions SET tranzactionReference = NULL WHERE tranzactionReference = ''");
+        yield db_1.db.query(`UPDATE tranzactions
+          SET active_ref = CASE
+            WHEN COALESCE(status, 'CONFIRMED') = 'REVERSED' THEN NULL
+            WHEN tranzactionReference IS NULL OR TRIM(tranzactionReference) = '' THEN NULL
+            ELSE LEFT(TRIM(tranzactionReference), 120)
+          END
+        WHERE (COALESCE(status, 'CONFIRMED') = 'REVERSED' AND active_ref IS NOT NULL)
+           OR (COALESCE(status, 'CONFIRMED') <> 'REVERSED' AND active_ref IS NULL AND tranzactionReference IS NOT NULL AND TRIM(tranzactionReference) <> '')`);
+        // Se ainda existir o índice antigo `uq_tranz_ref` (que bloqueava reutilização
+        // de referência após estorno), remove-o antes de criar `uq_tranz_ref_active`.
+        if (yield hasIndex("tranzactions", "uq_tranz_ref")) {
+            yield db_1.db.query("ALTER TABLE `tranzactions` DROP INDEX `uq_tranz_ref`");
+            results.applied += 1;
+            console.log("[Migration] Índice antigo tranzactions.uq_tranz_ref removido (substituído por uq_tranz_ref_active)");
+        }
     }
-    catch ( /* tabela pode não existir em BD nova */_t) { /* tabela pode não existir em BD nova */ }
-    yield addUniqueIndexIfMissing("tranzactions", "uq_tranz_ref", ["companyId", "paymentMethod", "tranzactionReference"], results);
+    catch (e) {
+        console.warn("[Migration] Aviso na migração active_ref/uq_tranz_ref:", (e === null || e === void 0 ? void 0 : e.message) || e);
+    }
+    yield addUniqueIndexIfMissing("tranzactions", "uq_tranz_ref_active", ["companyId", "paymentMethod", "active_ref"], results);
     // ── 5. ALOCAÇÃO DE PAGAMENTOS — para onde foi cada cêntimo ──
     yield createTableIfMissing("payment_allocations", `CREATE TABLE IF NOT EXISTS payment_allocations (
       id INT AUTO_INCREMENT PRIMARY KEY,
