@@ -150,6 +150,7 @@ const findOne = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
             cliente: detalhe.cliente || null,
             credito: detalhe.credito || null,
             prestacoes_pendentes: detalhe.prestacoesPendentes,
+            alocacao_detalhe: detalhe.alocacaoDetalhe || null,
         });
     }
     catch (error) {
@@ -290,6 +291,7 @@ const validar = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
                 valor_juros: Number(recibo.valor_juros),
                 valor_mora: Number(recibo.valor_mora),
                 saldo_restante: Number(recibo.saldo_restante),
+                alocacao_detalhe: (0, reciboService_1.parseAlocacaoDetalhe)(recibo.alocacao_detalhe),
             },
             url_validacao: (0, reciboService_1.validationUrl)({ numero: String(recibo.numero), hash: hashRecibo }),
         });
@@ -305,7 +307,7 @@ exports.validar = validar;
  * e-mail, reutilizando o SMTP já configurado para as credenciais.
  */
 const enviar = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _b, _c;
+    var _b, _c, _d, _e;
     try {
         const id = Number(req.params.id);
         const detalhe = yield (0, reciboService_1.getReciboDetalhe)(id);
@@ -335,6 +337,30 @@ const enviar = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
             auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_SECRET },
             tls: { rejectUnauthorized: false },
         });
+        const itensEmail = ((_d = detalhe.alocacaoDetalhe) === null || _d === void 0 ? void 0 : _d.itens) || [];
+        const creditoEmail = Number(((_e = detalhe.alocacaoDetalhe) === null || _e === void 0 ? void 0 : _e.credito_cliente) || 0);
+        const tabelaHtml = itensEmail.length > 0
+            ? `<p><b>Discriminação dos valores abatidos:</b></p>
+         <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
+           <thead style="background:#0f6b2f;color:#fff;">
+             <tr>
+               <th>Prestação</th><th>Vencimento</th><th>Capital</th><th>Juros</th><th>Mora</th><th>Abatido</th><th>Saldo Após</th>
+             </tr>
+           </thead>
+           <tbody>
+             ${itensEmail.map((it) => `<tr>
+               <td>${it.ordem}</td>
+               <td>${it.vencimento || "—"}</td>
+               <td align="right">${Number(it.capital).toFixed(2)} MT</td>
+               <td align="right">${Number(it.juros).toFixed(2)} MT</td>
+               <td align="right">${Number(it.mora).toFixed(2)} MT</td>
+               <td align="right"><b>${Number(it.valor_abatido).toFixed(2)} MT</b></td>
+               <td align="right">${Number(it.saldo_apos).toFixed(2)} MT</td>
+             </tr>`).join("")}
+             ${creditoEmail > 0 ? `<tr><td colspan="5"><b>Crédito a favor do mutuário</b></td><td align="right"><b>${creditoEmail.toFixed(2)} MT</b></td><td>—</td></tr>` : ""}
+           </tbody>
+         </table>`
+            : "";
         yield transporter.sendMail({
             from: process.env.EMAIL_USER,
             to: destino,
@@ -347,8 +373,10 @@ const enviar = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
           <li>Capital: ${Number(detalhe.recibo.valor_capital).toFixed(2)} MT</li>
           <li>Juros: ${Number(detalhe.recibo.valor_juros).toFixed(2)} MT</li>
           <li>Juros de mora: ${Number(detalhe.recibo.valor_mora).toFixed(2)} MT</li>
+          ${creditoEmail > 0 ? `<li>Crédito a favor: ${creditoEmail.toFixed(2)} MT</li>` : ""}
           <li>Saldo devedor após o pagamento: ${Number(detalhe.recibo.saldo_restante).toFixed(2)} MT</li>
         </ul>
+        ${tabelaHtml}
         <p>Pode confirmar a autenticidade deste documento em <a href="${link}">${link}</a>.</p>
         <p>${empresa.companyName || "Mais Mola"} · NUIT ${empresa.companyNuit || "—"}</p>
       `,
@@ -371,10 +399,10 @@ exports.enviar = enviar;
  * Serve para a grelha de pagamentos mostrar o selo AT sem N pedidos.
  */
 const lookup = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _d, _e;
+    var _f, _g;
     try {
-        const companyId = Number((_d = req.body) === null || _d === void 0 ? void 0 : _d.companyId);
-        const ids = Array.isArray((_e = req.body) === null || _e === void 0 ? void 0 : _e.tranzactionIds)
+        const companyId = Number((_f = req.body) === null || _f === void 0 ? void 0 : _f.companyId);
+        const ids = Array.isArray((_g = req.body) === null || _g === void 0 ? void 0 : _g.tranzactionIds)
             ? req.body.tranzactionIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
             : [];
         if (!Number.isFinite(companyId) || companyId <= 0) {

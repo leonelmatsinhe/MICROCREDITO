@@ -15,6 +15,7 @@ import {
   getReciboDetalhe,
   listRecibosByCustomer,
   listRecibosByLoan,
+  parseAlocacaoDetalhe,
   renderReciboPdf,
   SOFTWARE_CERTIFICATION,
   validationUrl,
@@ -121,6 +122,7 @@ const findOne = async (req: Request, res: Response) => {
       cliente: detalhe.cliente || null,
       credito: detalhe.credito || null,
       prestacoes_pendentes: detalhe.prestacoesPendentes,
+      alocacao_detalhe: detalhe.alocacaoDetalhe || null,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: "Erro ao carregar o recibo." });
@@ -270,6 +272,7 @@ const validar = async (req: Request, res: Response) => {
         valor_juros: Number(recibo.valor_juros),
         valor_mora: Number(recibo.valor_mora),
         saldo_restante: Number(recibo.saldo_restante),
+        alocacao_detalhe: parseAlocacaoDetalhe(recibo.alocacao_detalhe),
       },
       url_validacao: validationUrl({ numero: String(recibo.numero), hash: hashRecibo }),
     });
@@ -316,6 +319,31 @@ const enviar = async (req: Request, res: Response) => {
       tls: { rejectUnauthorized: false },
     });
 
+    const itensEmail = detalhe.alocacaoDetalhe?.itens || [];
+    const creditoEmail = Number(detalhe.alocacaoDetalhe?.credito_cliente || 0);
+    const tabelaHtml = itensEmail.length > 0
+      ? `<p><b>Discriminação dos valores abatidos:</b></p>
+         <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
+           <thead style="background:#0f6b2f;color:#fff;">
+             <tr>
+               <th>Prestação</th><th>Vencimento</th><th>Capital</th><th>Juros</th><th>Mora</th><th>Abatido</th><th>Saldo Após</th>
+             </tr>
+           </thead>
+           <tbody>
+             ${itensEmail.map((it) => `<tr>
+               <td>${it.ordem}</td>
+               <td>${it.vencimento || "—"}</td>
+               <td align="right">${Number(it.capital).toFixed(2)} MT</td>
+               <td align="right">${Number(it.juros).toFixed(2)} MT</td>
+               <td align="right">${Number(it.mora).toFixed(2)} MT</td>
+               <td align="right"><b>${Number(it.valor_abatido).toFixed(2)} MT</b></td>
+               <td align="right">${Number(it.saldo_apos).toFixed(2)} MT</td>
+             </tr>`).join("")}
+             ${creditoEmail > 0 ? `<tr><td colspan="5"><b>Crédito a favor do mutuário</b></td><td align="right"><b>${creditoEmail.toFixed(2)} MT</b></td><td>—</td></tr>` : ""}
+           </tbody>
+         </table>`
+      : "";
+
     await transporter.sendMail({
       from: process.env.EMAIL_USER,
       to: destino,
@@ -328,8 +356,10 @@ const enviar = async (req: Request, res: Response) => {
           <li>Capital: ${Number(detalhe.recibo.valor_capital).toFixed(2)} MT</li>
           <li>Juros: ${Number(detalhe.recibo.valor_juros).toFixed(2)} MT</li>
           <li>Juros de mora: ${Number(detalhe.recibo.valor_mora).toFixed(2)} MT</li>
+          ${creditoEmail > 0 ? `<li>Crédito a favor: ${creditoEmail.toFixed(2)} MT</li>` : ""}
           <li>Saldo devedor após o pagamento: ${Number(detalhe.recibo.saldo_restante).toFixed(2)} MT</li>
         </ul>
+        ${tabelaHtml}
         <p>Pode confirmar a autenticidade deste documento em <a href="${link}">${link}</a>.</p>
         <p>${empresa.companyName || "Mais Mola"} · NUIT ${empresa.companyNuit || "—"}</p>
       `,

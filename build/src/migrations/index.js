@@ -823,6 +823,7 @@ const runMigrations = () => __awaiter(void 0, void 0, void 0, function* () {
     // de uma carteira analítica — nunca às duas ao mesmo tempo.
     yield addColumnIfMissing("interest_rates", "accountId", "INTEGER NULL", results);
     yield addColumnIfMissing("customer_loans", "walletId", "INTEGER NULL", results);
+    yield addColumnIfMissing("customer_loans", "rate_type", "VARCHAR(20) NULL DEFAULT 'MENSAL'", results);
     yield addColumnIfMissing("tranzactions", "walletId", "INTEGER NULL", results);
     yield addColumnIfMissing("tranzactions", "mora_amount", "DECIMAL(15,2) NOT NULL DEFAULT 0.00", results);
     yield addColumnIfMissing("amortization_loans", "walletId", "INTEGER NULL", results);
@@ -835,6 +836,7 @@ const runMigrations = () => __awaiter(void 0, void 0, void 0, function* () {
     yield addColumnIfMissing("recibos", "at_validation_code", "VARCHAR(50) NULL", results);
     yield addColumnIfMissing("recibos", "software_certification", "VARCHAR(100) NULL", results);
     yield addColumnIfMissing("recibos", "metodo_pagamento_desc", "VARCHAR(100) NULL", results);
+    yield addColumnIfMissing("recibos", "alocacao_detalhe", "JSON NULL", results);
     yield addIndexIfMissing("recibos", "idx_recibos_hash_at", ["hash_at"], results);
     yield addIndexIfMissing("users", "idx_users_walletId", ["walletId"], results);
     yield addIndexIfMissing("interest_rates", "idx_interest_rates_walletId", ["walletId"], results);

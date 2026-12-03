@@ -1009,6 +1009,7 @@ export const runMigrations = async (): Promise<MigrationResult> => {
   // de uma carteira analítica — nunca às duas ao mesmo tempo.
   await addColumnIfMissing("interest_rates", "accountId", "INTEGER NULL", results);
   await addColumnIfMissing("customer_loans", "walletId", "INTEGER NULL", results);
+  await addColumnIfMissing("customer_loans", "rate_type", "VARCHAR(20) NULL DEFAULT 'MENSAL'", results);
   await addColumnIfMissing("tranzactions", "walletId", "INTEGER NULL", results);
   await addColumnIfMissing("tranzactions", "mora_amount", "DECIMAL(15,2) NOT NULL DEFAULT 0.00", results);
   await addColumnIfMissing("amortization_loans", "walletId", "INTEGER NULL", results);
@@ -1022,6 +1023,7 @@ export const runMigrations = async (): Promise<MigrationResult> => {
   await addColumnIfMissing("recibos", "at_validation_code", "VARCHAR(50) NULL", results);
   await addColumnIfMissing("recibos", "software_certification", "VARCHAR(100) NULL", results);
   await addColumnIfMissing("recibos", "metodo_pagamento_desc", "VARCHAR(100) NULL", results);
+  await addColumnIfMissing("recibos", "alocacao_detalhe", "JSON NULL", results);
   await addIndexIfMissing("recibos", "idx_recibos_hash_at", ["hash_at"], results);
 
   await addIndexIfMissing("users", "idx_users_walletId", ["walletId"], results);

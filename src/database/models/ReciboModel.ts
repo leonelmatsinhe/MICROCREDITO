@@ -73,6 +73,11 @@ export const ReciboModel = db.define(
     at_validation_code: { type: DataTypes.STRING(50), allowNull: true, comment: "Código de validação legível (AT-AAAA-00001)" },
     software_certification: { type: DataTypes.STRING(100), allowNull: true },
     metodo_pagamento_desc: { type: DataTypes.STRING(100), allowNull: true, comment: "Método legível (ex.: Numerário — Caixa Central)" },
+    alocacao_detalhe: {
+      type: DataTypes.JSON,
+      allowNull: true,
+      comment: "Snapshot imutável da discriminação por prestação abatida e crédito a favor",
+    },
     created_by: { type: DataTypes.INTEGER, allowNull: true },
   },
   {

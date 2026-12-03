@@ -8,7 +8,7 @@
         </q-avatar>
         <div class="q-ml-sm col">
           <div class="text-subtitle1 text-weight-bold text-white" style="line-height: 1.2">
-            {{ title }} — {{ ordem }}ª Prestação
+            {{ title }} — {{ ordemLabel }} Prestação
           </div>
           <div class="text-caption pm-header-sub">
             Vence a {{ formatDateShort(installment?.dueDate) }} · {{ customerName }}
@@ -246,16 +246,64 @@
           <div class="col-12" v-if="belowInstallmentAlert">
             <q-banner class="pm-banner-warning" rounded dense>
               <template v-slot:avatar><q-icon name="warning" color="orange-8" /></template>
-              Valor abaixo da prestação (<strong>{{ formatMoney(installment?.installment || 0) }}</strong>) — ficará saldo devedor.
+              Valor abaixo do montante em falta (<strong>{{ formatMoney(maxPayable) }}</strong>) — ficará saldo devedor de
+              <strong>{{ formatMoney(Math.max(0, maxPayable - (Number(form.amountReceived) || 0))) }}</strong> nesta prestação.
             </q-banner>
           </div>
 
           <div class="col-12" v-if="overpayPreview > 0">
-            <q-banner class="pm-banner-info" rounded dense>
-              <template v-slot:avatar><q-icon name="info" color="primary" /></template>
-              Excesso de <strong>{{ formatMoney(overpayPreview) }}</strong> será usado para abater a prestação seguinte
-              — ou, se não houver mais prestações em aberto, creditado à conta do mutuário.
-            </q-banner>
+            <div class="pm-overpay-card q-pa-sm rounded-borders">
+              <div class="row items-center justify-between q-mb-xs">
+                <div class="text-caption text-weight-bold text-primary">
+                  <q-icon name="account_tree" size="16px" class="q-mr-xs" />
+                  Discriminação do Pagamento e Abatimento do Excedente (+{{ formatMoney(overpayPreview) }})
+                </div>
+                <q-badge color="green-8" text-color="white" :label="`Recibo: ${formatMoney(form.amountReceived)}`" />
+              </div>
+
+              <q-markup-table dense flat bordered separator="cell" class="bg-white rounded-borders pm-alloc-table">
+                <thead>
+                  <tr class="bg-grey-2 text-grey-8">
+                    <th class="text-left">Prestação</th>
+                    <th class="text-right">Capital</th>
+                    <th class="text-right">Juros</th>
+                    <th class="text-right">Mora</th>
+                    <th class="text-right">Valor Abatido</th>
+                    <th class="text-right">Saldo Após</th>
+                    <th class="text-center">Estado</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in allocationPreview.items" :key="row.key">
+                    <td class="text-left text-weight-medium">
+                      {{ row.ordem }}
+                      <span class="text-grey-6" style="font-size: 10px">({{ row.isPrimary ? 'Actual' : 'Seguinte' }})</span>
+                    </td>
+                    <td class="text-right">{{ formatMoney(row.capital) }}</td>
+                    <td class="text-right">{{ formatMoney(row.juros) }}</td>
+                    <td class="text-right">{{ formatMoney(row.mora) }}</td>
+                    <td class="text-right text-weight-bold text-positive">{{ formatMoney(row.abatido) }}</td>
+                    <td class="text-right">{{ formatMoney(row.saldoApos) }}</td>
+                    <td class="text-center">
+                      <q-badge :color="row.liquidada ? 'positive' : 'amber-8'" :label="row.liquidada ? 'Liquidada' : 'Parcial'" />
+                    </td>
+                  </tr>
+                  <tr v-if="allocationPreview.credit > 0" class="bg-blue-1">
+                    <td colspan="4" class="text-left text-weight-bold text-blue-10">
+                      Crédito a favor do mutuário (sem mais prestações pendentes)
+                    </td>
+                    <td class="text-right text-weight-bold text-blue-10">{{ formatMoney(allocationPreview.credit) }}</td>
+                    <td class="text-right">—</td>
+                    <td class="text-center"><q-badge color="primary" label="Crédito" /></td>
+                  </tr>
+                </tbody>
+              </q-markup-table>
+
+              <div class="row items-center justify-between q-mt-xs text-caption">
+                <span class="text-grey-7">O recibo emitido terá taxativamente o valor total digitado.</span>
+                <span class="text-weight-bold text-dark">Total no Recibo: {{ formatMoney(form.amountReceived) }}</span>
+              </div>
+            </div>
           </div>
         </q-form>
       </q-card-section>
@@ -428,7 +476,12 @@ const discountOptions = [
 ]
 
 // ── RESUMO (quote oficial do servidor; fallback local enquanto chega) ──
+const normalizeOrdem = (raw) => {
+  const s = String(raw ?? '').trim().replace(/[ºª]/g, '').trim()
+  return s ? `${s}ª` : '—'
+}
 const ordem = computed(() => props.installment?.installmentOrder ?? '—')
+const ordemLabel = computed(() => normalizeOrdem(ordem.value))
 const customerName = computed(() => customerDisplayName.value)
 const title = computed(() => ({
   full: 'Registar Pagamento',
@@ -436,14 +489,29 @@ const title = computed(() => ({
   discount: 'Pagamento com Desconto'
 }[props.mode] || 'Registar Pagamento'))
 
-const installmentRemaining = (inst) => Math.max(0, Number(inst?.installment || 0) - Number(inst?.paidAmount || 0))
+const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100
+const installmentRemaining = (inst) => round2(Math.max(0, Number(inst?.installment || 0) - Number(inst?.paidAmount || 0)))
 const saldoEmFalta = computed(() => installmentRemaining(props.installment))
-const quoteLate = computed(() => Number(store.quote?.lateDue ?? 0))
-const quoteCapital = computed(() =>
-  Math.max(0, Number(props.installment?.installment || 0) - Number(props.installment?.rateAmount || 0)))
-const quoteJuros = computed(() => Number(store.quote?.interestDue ?? Number(props.installment?.rateAmount || 0)))
+const quoteLate = computed(() => round2(Number(store.quote?.lateDue ?? 0)))
+const fallbackInterestRem = computed(() => {
+  const rateAmt = Number(props.installment?.rateAmount || 0)
+  const paidAmt = Number(props.installment?.paidAmount || 0)
+  return round2(Math.min(saldoEmFalta.value, Math.max(0, rateAmt - paidAmt)))
+})
+const quoteJuros = computed(() => {
+  if (store.quote && store.quote.interestRemaining !== undefined) {
+    return round2(Number(store.quote.interestRemaining))
+  }
+  return fallbackInterestRem.value
+})
+const quoteCapital = computed(() => {
+  if (store.quote && store.quote.principalRemaining !== undefined) {
+    return round2(Number(store.quote.principalRemaining))
+  }
+  return round2(Math.max(0, saldoEmFalta.value - quoteJuros.value))
+})
 const totalDevido = computed(() =>
-  Number(store.quote?.netTotal ?? Math.round((saldoEmFalta.value + quoteLate.value) * 100) / 100)
+  Number(store.quote?.netTotal ?? round2(saldoEmFalta.value + quoteLate.value))
 )
 const maxPayable = computed(() => Number(store.quote?.total ?? totalDevido.value) || 0)
 
@@ -520,7 +588,89 @@ const amountRules = computed(() => [
 ])
 const overpayPreview = computed(() => {
   if (props.mode === 'discount') return 0
-  return Math.max(0, Math.round(((Number(form.value.amountReceived) || 0) - (maxPayable.value || 0)) * 100) / 100)
+  return Math.max(0, round2((Number(form.value.amountReceived) || 0) - (maxPayable.value || 0)))
+})
+
+const allocationPreview = computed(() => {
+  const totalTyped = round2(Number(form.value.amountReceived) || 0)
+  if (totalTyped <= 0) return { items: [], credit: 0 }
+
+  const items = []
+  let pool = totalTyped
+
+  // 1. Prestação actual
+  const primTotalDue = round2(saldoEmFalta.value + quoteLate.value)
+  const primApplied = round2(Math.min(pool, primTotalDue))
+  let pPool = primApplied
+  const primMora = round2(Math.min(pPool, quoteLate.value))
+  pPool = round2(pPool - primMora)
+  const primJuros = round2(Math.min(pPool, quoteJuros.value))
+  pPool = round2(pPool - primJuros)
+  const primCapital = round2(pPool)
+  const primBalancePaid = round2(primJuros + primCapital)
+  const primSaldoApos = round2(Math.max(0, saldoEmFalta.value - primBalancePaid))
+  items.push({
+    key: `prim-${props.installment?.id || '0'}`,
+    ordem: ordemLabel.value,
+    isPrimary: true,
+    capital: primCapital,
+    juros: primJuros,
+    mora: primMora,
+    abatido: primApplied,
+    saldoApos: primSaldoApos,
+    liquidada: primSaldoApos <= 0.005
+  })
+  pool = round2(Math.max(0, pool - primApplied))
+
+  // 2. Prestações pendentes seguintes (vindas da quote oficial ou da store)
+  const nextFromQuote = Array.isArray(store.quote?.nextInstallments) ? store.quote.nextInstallments : null
+  const nextList = nextFromQuote || (store.contextInstallments?.length ? store.contextInstallments : store.installments || [])
+    .filter(i => Number(i.id) !== Number(props.installment?.id) && Number(i.status) !== 1)
+    .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')) || (Number(a.id) - Number(b.id)))
+    .map(i => {
+      const rem = installmentRemaining(i)
+      const intRem = round2(Math.min(rem, Math.max(0, Number(i.rateAmount || 0) - Number(i.paidAmount || 0))))
+      const capRem = round2(Math.max(0, rem - intRem))
+      return {
+        id: i.id,
+        installmentOrder: i.installmentOrder,
+        remaining: rem,
+        interestRemaining: intRem,
+        principalRemaining: capRem,
+        lateDue: 0,
+        totalDue: rem
+      }
+    })
+
+  for (const next of nextList) {
+    if (pool <= 0.005) break
+    const nextRem = round2(Number(next.remaining) || 0)
+    const nextLate = round2(Number(next.lateDue) || 0)
+    const nextTotal = round2(nextRem + nextLate)
+    if (nextTotal <= 0) continue
+    const applied = round2(Math.min(pool, nextTotal))
+    let nPool = applied
+    const nMora = round2(Math.min(nPool, nextLate))
+    nPool = round2(nPool - nMora)
+    const nJuros = round2(Math.min(nPool, round2(Number(next.interestRemaining) || 0)))
+    nPool = round2(nPool - nJuros)
+    const nCapital = round2(nPool)
+    const nSaldoApos = round2(Math.max(0, nextRem - round2(nJuros + nCapital)))
+    items.push({
+      key: `next-${next.id}`,
+      ordem: normalizeOrdem(next.installmentOrder),
+      isPrimary: false,
+      capital: nCapital,
+      juros: nJuros,
+      mora: nMora,
+      abatido: applied,
+      saldoApos: nSaldoApos,
+      liquidada: nSaldoApos <= 0.005
+    })
+    pool = round2(Math.max(0, pool - applied))
+  }
+
+  return { items, credit: pool > 0.005 ? pool : 0 }
 })
 
 const lastAutoAmount = ref(0)
@@ -536,9 +686,9 @@ watch(totalDevido, syncAutoAmount)
 
 const belowInstallmentAlert = computed(() => {
   if (props.mode !== 'full') return false
-  const installmentValue = Number(props.installment?.installment || 0)
-  const amount = Number(form.value.amountReceived) || 0
-  return installmentValue > 0 && amount > 0 && amount < installmentValue
+  const due = round2(maxPayable.value || saldoEmFalta.value)
+  const amount = round2(Number(form.value.amountReceived) || 0)
+  return due > 0 && amount > 0 && amount < due - 0.005
 })
 
 watch(() => form.value.receiptFile, (file) => {
@@ -832,11 +982,22 @@ const submit = async () => {
     emit('paid', resposta)
     const applied = resposta?.allocation?.overpayAppliedToNextInstallments || []
     const asCredit = Number(resposta?.allocation?.overpayAsCredit) || 0
+    const recNum = resposta?.recibo?.numero ? ` (Recibo ${resposta.recibo.numero} — ${formatMoney(amount)})` : ''
     if (applied.length > 0) {
-      const ordens = applied.map(a => a.installmentOrder).join(', ')
-      $q.notify({ type: 'positive', message: `Excesso abatido na(s) prestação(ões) ${ordens}.`, position: 'top' })
+      const resumo = applied.map(a => `${a.installmentOrder}: ${formatMoney(a.amount)}`).join(' · ')
+      $q.notify({
+        type: 'positive',
+        message: `Pagamento registado${recNum}. Excedente abatido em ${resumo}.`,
+        position: 'top',
+        timeout: 4500
+      })
     } else if (asCredit > 0) {
-      $q.notify({ type: 'positive', message: `Excesso de ${formatMoney(asCredit)} creditado ao mutuário.`, position: 'top' })
+      $q.notify({
+        type: 'positive',
+        message: `Pagamento registado${recNum}. Excesso de ${formatMoney(asCredit)} creditado ao mutuário.`,
+        position: 'top',
+        timeout: 4500
+      })
     }
   } catch (e) {
     $q.notify({ type: 'negative', message: e.response?.data?.message || e.message || 'Erro ao registar pagamento', position: 'top' })
@@ -918,6 +1079,17 @@ const submit = async () => {
   background: #eff6ff;
   color: #1e40af;
   border: 1px solid #bfdbfe;
+}
+.pm-overpay-card {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+}
+.pm-alloc-table {
+  font-size: 11.5px;
+  :deep(th), :deep(td) {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
 }
 .pm-confirm-btn {
   background: #2e7d32;

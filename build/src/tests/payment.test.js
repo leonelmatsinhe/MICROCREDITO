@@ -291,6 +291,7 @@ describe("EXCESSO (overpay)", () => {
         expect(res.body.code).to.equal("OVERPAY_NOT_ALLOWED");
     }));
     it("com acceptOverpay=true → aplica 5000 e cria crédito de 2000", () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a;
         const instId = yield createInstallment({ value: 5000 });
         const reference = `TEST-OK-${Date.now()}`;
         const res = yield callAddPayment({ amortizationLoanId: instId, amount: 7000, reference, idemKey: `TEST-K-${reference}`, acceptOverpay: true });
@@ -307,9 +308,134 @@ describe("EXCESSO (overpay)", () => {
         expect(Number(credit.amount)).to.equal(2000);
         expect(Number(credit.remaining_amount)).to.equal(2000);
         expect(String(credit.status)).to.equal("ACTIVE");
-        // Prestação paga exactamente 5000
+        // Prestação paga exactamente 5000, mas recibo e transacção registam taxativamente 7000!
         const inst = yield getInstallment(instId);
         expect(Number(inst.paidAmount)).to.equal(5000);
+        expect(Number(res.body.allocation.totalPaid)).to.equal(7000);
+        expect(Number((_a = res.body.recibo) === null || _a === void 0 ? void 0 : _a.valor_pago)).to.equal(7000);
+    }));
+    it("pagamento acima da prestação com juros → abate na seguinte, discrimina no recibo, valor_pago taxativo e estorno exacto", () => __awaiter(void 0, void 0, void 0, function* () {
+        const scenarioLoanId = yield createLoan();
+        const due1 = daysFromToday(0);
+        const due2 = daysFromToday(30);
+        // 1ª Prestação: 3673.91 (Capital 2173.91 + Juros 1500.00)
+        const raw1 = yield db_1.db.query(`INSERT INTO amortization_loans
+         (companyId, loanId, installmentOrder, accountNumber, customerId,
+          amortization, rateAmount, installment, remainingBalance, dueDate, status, paidAmount, mora_amount, mora_days, createdAt, updatedAt)
+       VALUES (?, ?, '1ª', ?, ?, 2173.91, 1500.00, 3673.91, 3673.91, ?, 0, 0, 0, 0, NOW(), NOW())`, { replacements: [companyId, scenarioLoanId, accountNumber, customerId, due1] });
+        const inst1Id = insertIdOf(raw1);
+        // 2ª Prestação: 3673.91 (Capital 2826.08 + Juros 847.83)
+        const raw2 = yield db_1.db.query(`INSERT INTO amortization_loans
+         (companyId, loanId, installmentOrder, accountNumber, customerId,
+          amortization, rateAmount, installment, remainingBalance, dueDate, status, paidAmount, mora_amount, mora_days, createdAt, updatedAt)
+       VALUES (?, ?, '2ª', ?, ?, 2826.08, 847.83, 3673.91, 3673.91, ?, 0, 0, 0, 0, NOW(), NOW())`, { replacements: [companyId, scenarioLoanId, accountNumber, customerId, due2] });
+        const inst2Id = insertIdOf(raw2);
+        // Passo 1: Pagamento parcial de 2706.09 na 1ª prestação (cobre 1500.00 juros + 1206.09 capital → faltam 967.82 de capital)
+        const ref1 = `TEST-JESS-1-${Date.now()}`;
+        const res1 = yield callAddPayment({
+            amortizationLoanId: inst1Id,
+            amount: 2706.09,
+            reference: ref1,
+            idemKey: `TEST-K-${ref1}`,
+            bankAccountId: testCashAccountId,
+        });
+        expect(res1.statusCode).to.equal(201);
+        // Verifica Quote após o 1º pagamento parcial: juros em falta = 0, capital em falta = 967.82
+        const qRes = yield callQuote(inst1Id, today());
+        expect(qRes.statusCode).to.equal(200);
+        expect(Number(qRes.body.result.interestRemaining)).to.equal(0);
+        expect(Number(qRes.body.result.principalRemaining)).to.equal(967.82);
+        expect(Number(qRes.body.result.total)).to.equal(967.82);
+        // Passo 2: Pagamento de 1100.00 (acima dos 967.82 em falta → excesso de 132.18 vai para a 2ª prestação)
+        const balBefore = yield getAccountBalance(testCashAccountId);
+        const ref2 = `TEST-JESS-2-${Date.now()}`;
+        const res2 = yield callAddPayment({
+            amortizationLoanId: inst1Id,
+            amount: 1100.00,
+            reference: ref2,
+            idemKey: `TEST-K-${ref2}`,
+            acceptOverpay: true,
+            bankAccountId: testCashAccountId,
+        });
+        expect(res2.statusCode).to.equal(201);
+        // Conta destino recebeu 1100.00 completos (nunca 967.82!)
+        const balAfter = yield getAccountBalance(testCashAccountId);
+        expect((0, money_1.round2)(balAfter - balBefore)).to.equal(1100.00);
+        // Transacção gravada com 1100.00
+        const [txRows] = yield db_1.db.query("SELECT amount, totalAmount, interestRateAmount, latePaymentInterest FROM tranzactions WHERE id = ?", { replacements: [res2.body.tranzactionId] });
+        const txRow = txRows[0];
+        expect((0, money_1.round2)(Number(txRow.amount))).to.equal(1100.00);
+        expect((0, money_1.round2)(Number(txRow.totalAmount))).to.equal(1100.00);
+        expect((0, money_1.round2)(Number(txRow.interestRateAmount))).to.equal(132.18);
+        // Recibo gravado com valor_pago TAXATIVAMENTE = 1100.00 e discriminação exacta
+        const [recRows] = yield db_1.db.query("SELECT id, valor_pago, valor_capital, valor_juros, valor_mora, saldo_restante, alocacao_detalhe, pdf_url FROM recibos WHERE tranzactionId = ?", { replacements: [res2.body.tranzactionId] });
+        const recRow = recRows[0];
+        expect(recRow).to.not.be.undefined;
+        expect((0, money_1.round2)(Number(recRow.valor_pago))).to.equal(1100.00);
+        expect((0, money_1.round2)(Number(recRow.valor_capital))).to.equal(967.82);
+        expect((0, money_1.round2)(Number(recRow.valor_juros))).to.equal(132.18);
+        expect((0, money_1.round2)(Number(recRow.valor_mora))).to.equal(0);
+        expect((0, money_1.round2)(Number(recRow.saldo_restante))).to.equal(3541.73);
+        const detalhe = typeof recRow.alocacao_detalhe === "string"
+            ? JSON.parse(recRow.alocacao_detalhe)
+            : recRow.alocacao_detalhe;
+        expect(detalhe.itens.length).to.equal(2);
+        expect(detalhe.itens[0].ordem).to.equal("1ª");
+        expect((0, money_1.round2)(Number(detalhe.itens[0].valor_abatido))).to.equal(967.82);
+        expect((0, money_1.round2)(Number(detalhe.itens[0].capital))).to.equal(967.82);
+        expect((0, money_1.round2)(Number(detalhe.itens[0].juros))).to.equal(0);
+        expect(detalhe.itens[0].estado_apos).to.equal("LIQUIDADA");
+        expect(detalhe.itens[1].ordem).to.equal("2ª");
+        expect((0, money_1.round2)(Number(detalhe.itens[1].valor_abatido))).to.equal(132.18);
+        expect((0, money_1.round2)(Number(detalhe.itens[1].capital))).to.equal(0);
+        expect((0, money_1.round2)(Number(detalhe.itens[1].juros))).to.equal(132.18);
+        expect((0, money_1.round2)(Number(detalhe.itens[1].saldo_apos))).to.equal(3541.73);
+        expect(detalhe.itens[1].estado_apos).to.equal("PARCIAL");
+        // Prestações na BD
+        const st1 = yield getInstallment(inst1Id);
+        const st2 = yield getInstallment(inst2Id);
+        expect(Number(st1.status)).to.equal(1);
+        expect((0, money_1.round2)(Number(st1.paidAmount))).to.equal(3673.91);
+        expect(Number(st2.status)).to.equal(-1);
+        expect((0, money_1.round2)(Number(st2.paidAmount))).to.equal(132.18);
+        expect((0, money_1.round2)(Number(st2.remainingBalance))).to.equal(3541.73);
+        // Passo 3: Estorno formal do pagamento de 1100.00 → repõe 1ª (2706.09), 2ª (0.00) e saldo da conta!
+        const revRes = yield callReverse(res2.body.tranzactionId, adminToken, "Estorno de validação de excesso discriminado");
+        expect(revRes.statusCode).to.equal(200);
+        const st1After = yield getInstallment(inst1Id);
+        const st2After = yield getInstallment(inst2Id);
+        expect(Number(st1After.status)).to.equal(-1);
+        expect((0, money_1.round2)(Number(st1After.paidAmount))).to.equal(2706.09);
+        expect((0, money_1.round2)(Number(st1After.remainingBalance))).to.equal(967.82);
+        expect(Number(st2After.status)).to.equal(0);
+        expect((0, money_1.round2)(Number(st2After.paidAmount))).to.equal(0);
+        expect((0, money_1.round2)(Number(st2After.remainingBalance))).to.equal(3673.91);
+        const balAfterRev = yield getAccountBalance(testCashAccountId);
+        expect(balAfterRev).to.equal(balBefore);
+    }));
+    it("ordenação cronológica com 10+ prestações: excesso abate a 2ª antes da 10ª", () => __awaiter(void 0, void 0, void 0, function* () {
+        const scenarioLoanId = yield createLoan();
+        const ids = [];
+        for (let i = 1; i <= 10; i++) {
+            const raw = yield db_1.db.query(`INSERT INTO amortization_loans
+           (companyId, loanId, installmentOrder, accountNumber, customerId,
+            amortization, rateAmount, installment, remainingBalance, dueDate, status, paidAmount, mora_amount, mora_days, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, 1000, 0, 1000, 1000, ?, 0, 0, 0, 0, NOW(), NOW())`, { replacements: [companyId, scenarioLoanId, `${i}ª`, accountNumber, customerId, daysFromToday(i * 30)] });
+            ids.push(insertIdOf(raw));
+        }
+        const ref = `TEST-ORD10-${Date.now()}`;
+        const res = yield callAddPayment({
+            amortizationLoanId: ids[0],
+            amount: 1400,
+            reference: ref,
+            idemKey: `TEST-K-${ref}`,
+            acceptOverpay: true,
+        });
+        expect(res.statusCode).to.equal(201);
+        const i2 = yield getInstallment(ids[1]);
+        const i10 = yield getInstallment(ids[9]);
+        expect((0, money_1.round2)(Number(i2.paidAmount))).to.equal(400);
+        expect((0, money_1.round2)(Number(i10.paidAmount))).to.equal(0);
     }));
 });
 describe("DATA RETROACTIVA / FUTURA", () => {
@@ -593,16 +719,12 @@ describe("RECIBO LEGAL (backend-authoritative)", () => {
 const cleanup = () => __awaiter(void 0, void 0, void 0, function* () {
     try {
         yield db_1.db.query(`DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%')`);
+        // RECIBOS DE TESTE — apagar ANTES de apagar as tranzactions TEST-%!
+        yield db_1.db.query(`DELETE FROM audit_log WHERE action='RECIBO_EMIT' AND entity_id IN (SELECT id FROM recibos WHERE tranzactionId IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%'))`).catch(() => { });
+        yield db_1.db.query(`DELETE FROM recibos WHERE tranzactionId IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%')`);
         // audit_log ANTES de apagar as tranzactions (senão ficam órfãos)
         yield db_1.db.query(`DELETE FROM audit_log WHERE entity='tranzactions' AND entity_id IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%')`);
         yield db_1.db.query(`DELETE FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%'`);
-        // RECIBOS DE TESTE — ESCOPO ESTREITO: só recibos cujo pagamento é uma
-        // tranzaction TEST-% apagada NESTE cleanup. NUNCA se apagam recibos
-        // órfãos em geral (documentos fiscais podem ter a tranzaction noutro
-        // ambiente — produção). Depois, a sequência é realinhada ao máximo REAL
-        // por empresa/ano (operação sem destruição: só alinha o contador).
-        yield db_1.db.query(`DELETE FROM audit_log WHERE action='RECIBO_EMIT' AND entity_id IN (SELECT id FROM recibos WHERE tranzactionId IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%'))`).catch(() => { });
-        yield db_1.db.query(`DELETE FROM recibos WHERE tranzactionId IN (SELECT id FROM tranzactions WHERE tranzactionReference LIKE 'TEST-%')`);
         yield db_1.db.query(`UPDATE recibos_sequencia s SET s.ultima_sequencia = (SELECT COALESCE(MAX(sequencia),0) FROM recibos r WHERE r.companyId = s.companyId AND r.ano = s.ano)`);
         yield db_1.db.query(`DELETE FROM idempotency_keys WHERE idem_key LIKE 'TEST-K-TEST-%'`);
         yield db_1.db.query(`DELETE FROM customer_credits WHERE account_number = ?`, { replacements: [accountNumber] });

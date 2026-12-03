@@ -73,6 +73,11 @@ exports.ReciboModel = db_1.db.define("recibo", {
     at_validation_code: { type: sequelize_1.DataTypes.STRING(50), allowNull: true, comment: "Código de validação legível (AT-AAAA-00001)" },
     software_certification: { type: sequelize_1.DataTypes.STRING(100), allowNull: true },
     metodo_pagamento_desc: { type: sequelize_1.DataTypes.STRING(100), allowNull: true, comment: "Método legível (ex.: Numerário — Caixa Central)" },
+    alocacao_detalhe: {
+        type: sequelize_1.DataTypes.JSON,
+        allowNull: true,
+        comment: "Snapshot imutável da discriminação por prestação abatida e crédito a favor",
+    },
     created_by: { type: sequelize_1.DataTypes.INTEGER, allowNull: true },
 }, {
     tableName: "recibos",

@@ -555,32 +555,111 @@ export const finalizeMpesaPayment = async (
 
   const customerData = customer.toJSON();
   const installmentData = installment.toJSON();
-  const installmentValue = round2(installmentData.installment);
-  const alreadyPaid = round2(installmentData.paidAmount);
-  const remaining = round2(Math.max(0, installmentValue - alreadyPaid));
-
-  // Alocação bancária estrita:
-  // 1. Mora (Juros de mora acumulados)
-  const actualLateCovered = round2(Math.min(paymentAmount, currentLateInterest));
-  // 2. Capital / Parcela da prestação
-  const actualInstallmentCovered = round2(Math.min(remaining, Math.max(0, paymentAmount - actualLateCovered)));
-
-  const newTotalPaid = round2(alreadyPaid + actualInstallmentCovered);
-  const isFullPayment = newTotalPaid >= installmentValue - 0.01;
-  const newStatus = isFullPayment ? 1 : -1;
-  const finalPaidAmount = Math.min(newTotalPaid, installmentValue);
-  const debtAmount = isFullPayment ? 0 : round2(Math.max(0, installmentValue - finalPaidAmount));
-
   const todayStr = new Date().toISOString().slice(0, 10);
   const txReference = mpesaReceipt;
-  const description = `Pagamento via M-Pesa (${payerPhone}) — Prestação ${installmentData.installmentOrder || amortizationLoanId} do crédito ${loanId} (recibo M-Pesa: ${mpesaReceipt})`;
 
   // Início da transação de persistência
   const t = await db.transaction();
   let tranzactionRecord: any = null;
+  let isFullPayment = false;
+  let debtAmount = 0;
 
   try {
-    // 1. Criar transação em `tranzacoes`
+    const { computeInstallmentSlice } = await import("./paymentAllocationHelper");
+    const { PaymentAllocationModel, CustomerCreditModel } = await import("../database/models/paymentsV2Models");
+
+    const primarySlice = await computeInstallmentSlice({
+      installment,
+      availablePool: paymentAmount,
+      lateDue: currentLateInterest,
+      transaction: t,
+    });
+    isFullPayment = primarySlice.isFull;
+    debtAmount = primarySlice.remainingAfter;
+
+    const allAllocations: Array<{ amortization_loan_id: number; component: any; amount: number }> =
+      primarySlice.allocations.map((a) => ({
+        amortization_loan_id: amortizationLoanId,
+        component: a.component,
+        amount: a.amount,
+      }));
+
+    let totalInterestAllocated = primarySlice.interestSlice;
+    let totalLateAllocated = primarySlice.lateSlice;
+    let remainingOverpay = round2(Math.max(0, paymentAmount - primarySlice.applied));
+    const nextOrders: string[] = [];
+
+    // Se houver excedente, abate sequencialmente nas próximas prestações pendentes
+    if (remainingOverpay > 0) {
+      const pendingNext: any[] = await AmorizationLoanModel.findAll({
+        where: { loanId, status: { [Op.ne]: 1 }, id: { [Op.ne]: amortizationLoanId } },
+        order: [["dueDate", "ASC"], ["id", "ASC"]],
+        transaction: t,
+      });
+
+      for (const nextInst of pendingNext) {
+        if (remainingOverpay <= 0) break;
+        const nextId = Number(nextInst.getDataValue("id"));
+        const nextSlice = await computeInstallmentSlice({
+          installment: nextInst,
+          availablePool: remainingOverpay,
+          lateDue: 0,
+          transaction: t,
+        });
+        if (nextSlice.applied <= 0) continue;
+
+        for (const a of nextSlice.allocations) {
+          allAllocations.push({
+            amortization_loan_id: nextId,
+            component: a.component,
+            amount: a.amount,
+          });
+        }
+        totalInterestAllocated = round2(totalInterestAllocated + nextSlice.interestSlice);
+        totalLateAllocated = round2(totalLateAllocated + nextSlice.lateSlice);
+        nextOrders.push(nextSlice.installmentOrder);
+
+        await AmorizationLoanModel.update(
+          {
+            status: nextSlice.newStatus,
+            paidAmount: nextSlice.finalPaidAmount,
+            remainingBalance: nextSlice.isFull ? 0 : nextSlice.remainingAfter,
+          },
+          { where: { id: nextId }, transaction: t }
+        );
+
+        if (nextSlice.isFull) {
+          await DebtModel.destroy({ where: { amortisationId: nextId }, transaction: t });
+        } else {
+          const nextDebt: any = await DebtModel.findOne({ where: { amortisationId: nextId }, transaction: t });
+          if (nextDebt) {
+            await DebtModel.update({ debtAmount: nextSlice.remainingAfter }, { where: { id: nextDebt.id }, transaction: t });
+          } else {
+            await DebtModel.create(
+              {
+                companyId,
+                customerId,
+                accountNumber: String(customerData.accountNumber),
+                loanId,
+                amortisationId: nextId,
+                debtAmount: nextSlice.remainingAfter,
+                updatedBy: "Portal do Mutuário (M-Pesa API)",
+                dateInserted: todayStr,
+              },
+              { transaction: t }
+            );
+          }
+        }
+
+        remainingOverpay = round2(Math.max(0, remainingOverpay - nextSlice.applied));
+      }
+    }
+
+    const description = nextOrders.length > 0
+      ? `Pagamento via M-Pesa (${payerPhone}) — Prestação ${installmentData.installmentOrder || amortizationLoanId} (+ abatimento ${nextOrders.join(", ")}) do crédito ${loanId} (recibo M-Pesa: ${mpesaReceipt})`
+      : `Pagamento via M-Pesa (${payerPhone}) — Prestação ${installmentData.installmentOrder || amortizationLoanId} do crédito ${loanId} (recibo M-Pesa: ${mpesaReceipt})`;
+
+    // 1. Criar transação única com o valor total efectivamente pago via M-Pesa
     tranzactionRecord = await TranzactionModel.create(
       {
         companyId,
@@ -588,11 +667,11 @@ export const finalizeMpesaPayment = async (
         loanId,
         accountNumber: customerData.accountNumber,
         customerId,
-        amount: actualInstallmentCovered,
+        amount: paymentAmount,
         totalAmount: paymentAmount,
-        latePaymentInterest: actualLateCovered,
-        mora_amount: actualLateCovered,
-        interestRateAmount: 0,
+        latePaymentInterest: totalLateAllocated,
+        mora_amount: totalLateAllocated,
+        interestRateAmount: totalInterestAllocated,
         phoneNumber: payerPhone,
         paymentDate: todayStr,
         tranzactionReference: txReference,
@@ -603,48 +682,35 @@ export const finalizeMpesaPayment = async (
         notes: `M-Pesa Open API: ${mpesaTx.transactionReference}`,
         discountApplied: false,
         discountAmount: 0,
+        walletId: Number(installmentData.walletId || loan.getDataValue("walletId")) || null,
       },
       { transaction: t }
     );
 
     // 1.b Registar em payment_allocations (V2)
-    try {
-      const { PaymentAllocationModel } = await import("../database/models/paymentsV2Models");
-      const allocations: any[] = [];
-      if (actualLateCovered > 0) {
-        allocations.push({
+    if (allAllocations.length > 0) {
+      await PaymentAllocationModel.bulkCreate(
+        allAllocations.map((a) => ({
           payment_id: tranzactionRecord.id,
-          amortization_loan_id: amortizationLoanId,
-          component: "LATE_INTEREST",
-          amount: actualLateCovered,
-        });
-      }
-      if (actualInstallmentCovered > 0) {
-        allocations.push({
-          payment_id: tranzactionRecord.id,
-          amortization_loan_id: amortizationLoanId,
-          component: "CAPITAL",
-          amount: actualInstallmentCovered,
-        });
-      }
-      if (allocations.length > 0) {
-        await PaymentAllocationModel.bulkCreate(allocations, { transaction: t });
-      }
-    } catch (allocErr) {
-      // Non-blocking
+          amortization_loan_id: a.amortization_loan_id,
+          component: a.component,
+          amount: a.amount,
+        })),
+        { transaction: t }
+      );
     }
 
-    // 2. Atualizar prestação
+    // 2. Atualizar prestação principal
     await AmorizationLoanModel.update(
       {
-        status: newStatus,
-        paidAmount: finalPaidAmount,
+        status: primarySlice.newStatus,
+        paidAmount: primarySlice.finalPaidAmount,
         remainingBalance: isFullPayment ? 0 : debtAmount,
       },
       { where: { id: amortizationLoanId }, transaction: t }
     );
 
-    // 3. Atualizar / destruir débito parcial
+    // 3. Atualizar / destruir débito parcial da prestação principal
     if (!isFullPayment) {
       const existingDebt: any = await DebtModel.findOne({
         where: { amortisationId: amortizationLoanId },
@@ -671,56 +737,20 @@ export const finalizeMpesaPayment = async (
       await DebtModel.destroy({ where: { amortisationId: amortizationLoanId }, transaction: t });
     }
 
-    // 4. Se houver troco aplicado na prestação seguinte
-    if (excess > 0) {
-      const nextInstallment: any = await AmorizationLoanModel.findOne({
-        where: { loanId, status: { [Op.ne]: 1 }, id: { [Op.gt]: amortizationLoanId } },
-        order: [["dueDate", "ASC"], ["id", "ASC"]],
-        transaction: t,
-      });
-
-      if (nextInstallment) {
-        const nextData = nextInstallment.toJSON();
-        const nextPaymentAmount = excess;
-        const nextPaid = round2(nextData.paidAmount);
-        const nextValue = round2(nextData.installment);
-        const nextTotalPaid = round2(nextPaid + nextPaymentAmount);
-        const nextFull = nextTotalPaid >= nextValue - 0.01;
-
-        await TranzactionModel.create(
-          {
-            companyId,
-            amortizationLoanId: nextData.id,
-            loanId,
-            accountNumber: customerData.accountNumber,
-            customerId,
-            amount: nextPaymentAmount,
-            totalAmount: nextPaymentAmount,
-            latePaymentInterest: 0,
-            interestRateAmount: 0,
-            phoneNumber: payerPhone,
-            paymentDate: todayStr,
-            tranzactionReference: `${txReference}-TR`,
-            paymentMethod: 7,
-            description: `Troco aplicado na prestação ${nextData.installmentOrder || nextData.id} (M-Pesa: ${mpesaReceipt})`,
-            receiptUrl: null,
-            staffName: "Portal do Mutuário (M-Pesa API)",
-            notes: `Troco M-Pesa ref ${mpesaTx.transactionReference}`,
-            discountApplied: false,
-            discountAmount: 0,
-          },
-          { transaction: t }
-        );
-
-        await AmorizationLoanModel.update(
-          {
-            status: nextFull ? 1 : -1,
-            paidAmount: Math.min(nextTotalPaid, nextValue),
-            remainingBalance: nextFull ? 0 : round2(nextValue - nextTotalPaid),
-          },
-          { where: { id: nextData.id }, transaction: t }
-        );
-      }
+    // 4. Se sobrar excedente após esgotar todas as prestações em aberto → crédito a favor
+    if (remainingOverpay > 0) {
+      await CustomerCreditModel.create(
+        {
+          company_id: companyId,
+          customer_id: customerId,
+          account_number: Number(customerData.accountNumber),
+          amount: remainingOverpay,
+          remaining_amount: remainingOverpay,
+          source_payment_id: tranzactionRecord.id,
+          status: "ACTIVE",
+        },
+        { transaction: t }
+      );
     }
 
     await t.commit();

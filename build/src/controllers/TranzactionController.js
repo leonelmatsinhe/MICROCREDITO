@@ -50,6 +50,7 @@ const SmsGatewayService_1 = require("../services/SmsGatewayService");
 const money_1 = require("../utils/money");
 const paymentsV2Models_1 = require("../database/models/paymentsV2Models");
 const lateInterestService_1 = require("../services/lateInterestService");
+const paymentAllocationHelper_1 = require("../services/paymentAllocationHelper");
 const bankAccountResolver_1 = require("../services/bankAccountResolver");
 const calculateLateAmount_1 = require("../utils/calculateLateAmount");
 const paymentMethodMap_1 = require("../utils/paymentMethodMap");
@@ -355,11 +356,6 @@ const checkReference = (req, res) => __awaiter(void 0, void 0, void 0, function*
     }
 });
 exports.checkReference = checkReference;
-/** Soma a mora JÁ COBRADA em transacções CONFIRMED da prestação. */
-const sumChargedLateInterest = (amortizationLoanId, transaction) => __awaiter(void 0, void 0, void 0, function* () {
-    const rows = yield TranzactionModel_1.TranzactionModel.findAll(Object.assign({ where: { amortizationLoanId, status: "CONFIRMED" }, attributes: ["latePaymentInterest"], raw: true }, (transaction ? { transaction } : {})));
-    return (0, money_1.round2)(rows.reduce((s, t) => s + (0, money_1.num)(t.latePaymentInterest), 0));
-});
 /**
  * GET /api/installments/:id/quote?payDate=YYYY-MM-DD — QUOTE OFICIAL do servidor.
  * Fonte única da verdade: o frontend deixa de calcular mora em JS.
@@ -384,12 +380,14 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
             return res.status(404).json({ success: false, message: "Crédito não encontrado." });
         }
         const companyId = Number(loan.getDataValue("companyId"));
+        const loanId = Number(installment.getDataValue("loanId"));
         const installmentValue = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("installment")));
         const paidAmount = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("paidAmount")));
         const dueDate = String(installment.getDataValue("dueDate") || "").slice(0, 10);
         const status = Number(installment.getDataValue("status"));
         const capitalDue = (0, money_1.round2)(Math.max(0, installmentValue - paidAmount));
         const interestDue = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("rateAmount")));
+        const comp = yield (0, paymentAllocationHelper_1.getInstallmentRemainingComponents)(installment);
         // Mora pelo motor V2 (accruals → regra → fórmula legada)
         const late = yield (0, lateInterestService_1.getAccruedLateInterest)({
             amortizationLoanId: id,
@@ -407,15 +405,58 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
             customerCredit = (0, money_1.round2)((0, money_1.num)((_a = creditRows[0]) === null || _a === void 0 ? void 0 : _a.total));
         }
         catch ( /* tabela ainda não migrada */_b) { /* tabela ainda não migrada */ }
-        const alreadyCharged = yield sumChargedLateInterest(id);
+        const alreadyCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(id);
         const lateDue = (0, money_1.round2)(Math.max(0, late.amount - alreadyCharged));
         const total = (0, money_1.round2)(status === 1 ? 0 : capitalDue + lateDue);
         const netTotal = (0, money_1.round2)(Math.max(0, total - customerCredit));
+        // Prestações seguintes pendentes do mesmo crédito (para pré-visualização exacta de abatimento de excesso)
+        const nextInstallments = [];
+        try {
+            const others = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
+                where: {
+                    loanId,
+                    id: { [sequelize_1.Op.ne]: id },
+                    status: { [sequelize_1.Op.ne]: 1 },
+                },
+                order: [["dueDate", "ASC"], ["id", "ASC"]],
+            });
+            for (const next of others) {
+                const nextComp = yield (0, paymentAllocationHelper_1.getInstallmentRemainingComponents)(next);
+                if (nextComp.saldoEmFalta <= 0)
+                    continue;
+                let nextLateDue = 0;
+                if (nextComp.dueDate && payDate > nextComp.dueDate) {
+                    const nl = yield (0, lateInterestService_1.getAccruedLateInterest)({
+                        amortizationLoanId: nextComp.installmentId,
+                        installmentValue: nextComp.installmentValue,
+                        paidAmount: nextComp.paidAmount,
+                        dueDate: nextComp.dueDate,
+                        companyId,
+                        referenceDate: payDate,
+                    });
+                    const nlCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(nextComp.installmentId);
+                    nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount - nlCharged));
+                }
+                nextInstallments.push({
+                    id: nextComp.installmentId,
+                    installmentOrder: nextComp.installmentOrder,
+                    dueDate: nextComp.dueDate,
+                    installmentValue: nextComp.installmentValue,
+                    paidAmount: nextComp.paidAmount,
+                    remaining: nextComp.saldoEmFalta,
+                    interestRemaining: nextComp.interestRemaining,
+                    principalRemaining: nextComp.capitalRemaining,
+                    lateDue: nextLateDue,
+                    totalDue: (0, money_1.round2)(nextComp.saldoEmFalta + nextLateDue),
+                });
+            }
+        }
+        catch ( /* fallback sem próximas prestações */_c) { /* fallback sem próximas prestações */ }
         return res.status(200).json({
             success: true,
             result: {
                 installmentId: id,
-                loanId: Number(installment.getDataValue("loanId")),
+                loanId,
                 installmentOrder: installment.getDataValue("installmentOrder"),
                 dueDate,
                 payDate,
@@ -424,6 +465,8 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
                 installmentValue,
                 capitalDue,
                 interestDue,
+                interestRemaining: status === 1 ? 0 : comp.interestRemaining,
+                principalRemaining: status === 1 ? 0 : comp.capitalRemaining,
                 daysLate: late.daysLate,
                 lateDue,
                 lateSource: late.source,
@@ -431,6 +474,7 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
                 total,
                 netTotal,
                 payableUntil: dueDate,
+                nextInstallments,
             },
         });
     }
@@ -530,7 +574,7 @@ exports.findAllPaymentsOverview = findAllPaymentsOverview;
 // PAGAMENTO INDIVIDUAL — V2 TRANSACCIONAL (lock, validações, idempotência)
 // ─────────────────────────────────────────────────────────────────────────────
 const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _c, _d, _e;
+    var _d, _e, _f;
     const body = req.body || {};
     const { companyId, accountNumber, amortizationLoanId, amount, interestRateAmount, phoneNumber, tranzactionReference, paymentMethod, description, receiptUrl, loanId: _loanIdIgnored, // loanId real vem da prestação (evita mismatch)
     paymentDate, discountApplied, notes, } = body;
@@ -605,9 +649,9 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
     }
     catch (err) {
         // Corrida: outro request criou a chave primeiro → devolve a resposta dele
-        if (String(err === null || err === void 0 ? void 0 : err.name).includes("UniqueConstraint") || String((_c = err === null || err === void 0 ? void 0 : err.original) === null || _c === void 0 ? void 0 : _c.code) === "ER_DUP_ENTRY") {
+        if (String(err === null || err === void 0 ? void 0 : err.name).includes("UniqueConstraint") || String((_d = err === null || err === void 0 ? void 0 : err.original) === null || _d === void 0 ? void 0 : _d.code) === "ER_DUP_ENTRY") {
             const previous = yield paymentsV2Models_1.IdempotencyKeyModel.findOne({ where: { idem_key: idemKey } });
-            const saved = (_d = previous === null || previous === void 0 ? void 0 : previous.getDataValue) === null || _d === void 0 ? void 0 : _d.call(previous, "response_body");
+            const saved = (_e = previous === null || previous === void 0 ? void 0 : previous.getDataValue) === null || _e === void 0 ? void 0 : _e.call(previous, "response_body");
             if (saved) {
                 return res.status(Number(previous.getDataValue("response_status")) || 200).json(saved);
             }
@@ -622,7 +666,7 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
     }
     try {
         const result = yield db_1.db.transaction((t) => __awaiter(void 0, void 0, void 0, function* () {
-            var _g;
+            var _h;
             // ── 3. Prestação COM LOCK (2 caixas, mesma prestação → serializado) ──
             const installment = yield AmortizationLoanModel_1.AmorizationLoanModel.findByPk(Number(amortizationLoanId), {
                 lock: t.LOCK.UPDATE,
@@ -691,7 +735,7 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 companyId: loanCompanyId,
                 referenceDate: payDate,
             });
-            const alreadyCharged = yield sumChargedLateInterest(Number(amortizationLoanId), t);
+            const alreadyCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(Number(amortizationLoanId), t);
             const latePaymentInterest = (0, money_1.round2)(Math.max(0, late.amount - alreadyCharged));
             // ── 5. VALIDAÇÃO SERVER-SIDE DO VALOR (não confiar no frontend) ──
             const saldoEmFalta = (0, money_1.round2)(installmentValue - previousPaid);
@@ -742,27 +786,152 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                     },
                 };
             }
-            // ── 8. Novo estado da prestação ──
-            const paymentTowardsBalance = (0, money_1.round2)(Math.max(0, (0, money_1.subMoney)(appliedAmount, latePaymentInterest)));
-            const newTotalPaid = (0, money_1.round2)(previousPaid + paymentTowardsBalance);
-            const isFullPayment = discountApplied ? true : (0, money_1.moneyGte)(newTotalPaid, installmentValue);
-            const newStatus = isFullPayment ? 1 : -1;
-            const finalPaidAmount = (0, money_1.round2)(Math.min(newTotalPaid, installmentValue));
-            const debtAmount = isFullPayment ? 0 : (0, money_1.round2)(Math.max(0, installmentValue - finalPaidAmount));
-            // ── 9. CRIA A TRANSAÇÃO (dentro da transacção SQL) ──
+            // ── 8. Decomposição exacta na prestação principal + cascata de excesso ──
+            // Antes de gravar a transacção, apuramos quanto de Mora, Juros e Capital é
+            // efectivamente abatido na prestação alvo e (se houver excesso autorizado)
+            // nas prestações seguintes do mesmo crédito ordenadas por vencimento (dueDate ASC).
+            const primarySlice = yield (0, paymentAllocationHelper_1.computeInstallmentSlice)({
+                installment,
+                availablePool: appliedAmount,
+                lateDue: latePaymentInterest,
+                forceFullByDiscount: !!discountApplied,
+                transaction: t,
+            });
+            const isFullPayment = primarySlice.isFull;
+            const newStatus = primarySlice.newStatus;
+            const finalPaidAmount = primarySlice.finalPaidAmount;
+            const debtAmount = primarySlice.remainingAfter;
+            const allAllocationRows = primarySlice.allocations.map((a) => ({
+                amortization_loan_id: Number(amortizationLoanId),
+                component: a.component,
+                amount: a.amount,
+            }));
+            const breakdownItems = [
+                {
+                    amortization_loan_id: primarySlice.installmentId,
+                    ordem: primarySlice.installmentOrder,
+                    vencimento: primarySlice.dueDate || null,
+                    tipo: "PRESTACAO_ACTUAL",
+                    valor_prestacao: primarySlice.installmentValue,
+                    valor_abatido: primarySlice.applied,
+                    capital: primarySlice.capitalSlice,
+                    juros: primarySlice.interestSlice,
+                    mora: primarySlice.lateSlice,
+                    saldo_antes: primarySlice.saldoAntes,
+                    saldo_apos: primarySlice.remainingAfter,
+                    estado_apos: primarySlice.isFull ? "LIQUIDADA" : "PARCIAL",
+                },
+            ];
+            let totalCapitalAllocated = primarySlice.capitalSlice;
+            let totalInterestAllocated = primarySlice.interestSlice;
+            let totalLateAllocated = primarySlice.lateSlice;
+            const { DebtModel } = yield Promise.resolve().then(() => __importStar(require("../database/models/DebtModel")));
+            let remainingOverpay = overpayAmount;
+            const overpayAllocations = [];
+            const nextInstallmentUpdates = [];
+            if (remainingOverpay > 0 && acceptOverpay) {
+                const pendingInstallments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
+                    where: {
+                        loanId: installment.getDataValue("loanId"),
+                        id: { [sequelize_1.Op.ne]: Number(amortizationLoanId) },
+                        status: { [sequelize_1.Op.ne]: 1 }, // ainda não totalmente paga
+                    },
+                    order: [["dueDate", "ASC"], ["id", "ASC"]],
+                    transaction: t,
+                    lock: t.LOCK.UPDATE,
+                });
+                for (const next of pendingInstallments) {
+                    if (remainingOverpay <= 0)
+                        break;
+                    const nextId = Number(next.getDataValue("id"));
+                    const nextDueDate = String(next.getDataValue("dueDate") || "").slice(0, 10);
+                    let nextLateDue = 0;
+                    if (nextDueDate && payDate > nextDueDate) {
+                        const nl = yield (0, lateInterestService_1.getAccruedLateInterest)({
+                            amortizationLoanId: nextId,
+                            installmentValue: (0, money_1.round2)((0, money_1.num)(next.getDataValue("installment"))),
+                            paidAmount: (0, money_1.round2)((0, money_1.num)(next.getDataValue("paidAmount"))),
+                            dueDate: nextDueDate,
+                            companyId: loanCompanyId,
+                            referenceDate: payDate,
+                        });
+                        const nlCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(nextId, t);
+                        nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount - nlCharged));
+                    }
+                    const nextSlice = yield (0, paymentAllocationHelper_1.computeInstallmentSlice)({
+                        installment: next,
+                        availablePool: remainingOverpay,
+                        lateDue: nextLateDue,
+                        transaction: t,
+                    });
+                    if (nextSlice.applied <= 0)
+                        continue;
+                    for (const a of nextSlice.allocations) {
+                        allAllocationRows.push({
+                            amortization_loan_id: nextId,
+                            component: a.component,
+                            amount: a.amount,
+                        });
+                    }
+                    totalCapitalAllocated = (0, money_1.round2)(totalCapitalAllocated + nextSlice.capitalSlice);
+                    totalInterestAllocated = (0, money_1.round2)(totalInterestAllocated + nextSlice.interestSlice);
+                    totalLateAllocated = (0, money_1.round2)(totalLateAllocated + nextSlice.lateSlice);
+                    nextInstallmentUpdates.push({
+                        id: nextId,
+                        status: nextSlice.newStatus,
+                        paidAmount: nextSlice.finalPaidAmount,
+                        remainingBalance: nextSlice.remainingAfter,
+                        lateSlice: nextSlice.lateSlice,
+                        prevMoraAmount: (0, money_1.round2)((0, money_1.num)(next.getDataValue("mora_amount"))),
+                        moraDays: nextDueDate ? Math.max(0, (0, moment_1.default)(payDate).diff((0, moment_1.default)(nextDueDate), "days")) : 0,
+                        fullyPaid: nextSlice.isFull,
+                        customerId: Number(next.getDataValue("customerId")) || customerId,
+                    });
+                    overpayAllocations.push({
+                        amortizationLoanId: nextId,
+                        installmentOrder: nextSlice.installmentOrder,
+                        dueDate: nextSlice.dueDate,
+                        amount: nextSlice.applied,
+                        capital: nextSlice.capitalSlice,
+                        interest: nextSlice.interestSlice,
+                        lateInterest: nextSlice.lateSlice,
+                        remainingAfter: nextSlice.remainingAfter,
+                        fullyPaid: nextSlice.isFull,
+                    });
+                    breakdownItems.push({
+                        amortization_loan_id: nextId,
+                        ordem: nextSlice.installmentOrder,
+                        vencimento: nextSlice.dueDate || null,
+                        tipo: "ABATIMENTO_SEGUINTE",
+                        valor_prestacao: nextSlice.installmentValue,
+                        valor_abatido: nextSlice.applied,
+                        capital: nextSlice.capitalSlice,
+                        juros: nextSlice.interestSlice,
+                        mora: nextSlice.lateSlice,
+                        saldo_antes: nextSlice.saldoAntes,
+                        saldo_apos: nextSlice.remainingAfter,
+                        estado_apos: nextSlice.isFull ? "LIQUIDADA" : "PARCIAL",
+                    });
+                    remainingOverpay = (0, money_1.round2)(Math.max(0, (0, money_1.subMoney)(remainingOverpay, nextSlice.applied)));
+                }
+            }
+            const defaultDesc = overpayAllocations.length > 0
+                ? `Pagamento prestação ${primarySlice.installmentOrder} (+ abatimento ${overpayAllocations.map((o) => o.installmentOrder).join(", ")})`
+                : `Pagamento prestação ${installment.getDataValue("installmentOrder")}`;
+            // ── 9. CRIA A TRANSAÇÃO COM O VALOR TOTAL EFECTIVAMENTE RECEBIDO (payAmount) ──
             const tranzaction = yield TranzactionModel_1.TranzactionModel.create({
                 companyId: loanCompanyId,
                 accountNumber: Number(accountNumber),
                 customerId: customerId || installment.getDataValue("customerId"),
                 amortizationLoanId: Number(amortizationLoanId),
-                amount: appliedAmount,
-                totalAmount: appliedAmount,
-                latePaymentInterest,
-                interestRateAmount: (0, money_1.num)(interestRateAmount) || (0, money_1.round2)((0, money_1.num)(installment.getDataValue("rateAmount"))),
+                amount: payAmount,
+                totalAmount: payAmount,
+                latePaymentInterest: totalLateAllocated,
+                interestRateAmount: totalInterestAllocated,
                 phoneNumber: String(phoneNumber || ""),
                 tranzactionReference: refNormalized,
                 paymentMethod: Number(paymentMethod) || 0,
-                description: String(description || `Pagamento prestação ${installment.getDataValue("installmentOrder")}`),
+                description: String(description || defaultDesc),
                 receiptUrl: String(receiptUrl || ""),
                 staffName: String(body.staffName || "—"),
                 received_by: receivedBy,
@@ -776,52 +945,27 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 discountApplied: !!discountApplied,
                 discountAmount,
                 walletId: walletId || null,
-                mora_amount: latePaymentInterest,
+                mora_amount: totalLateAllocated,
             }, { transaction: t });
             const tranzactionId = Number(tranzaction.getDataValue("id"));
-            // ── 10. ALOCAÇÃO (ordem fixa) → payment_allocations ──
-            // LATE_INTEREST → INTEREST → CAPITAL (PENALTY fica reservada para multas fixas futuras)
-            const allocations = [];
-            let pool = appliedAmount;
-            const lateSlice = (0, money_1.round2)(Math.min(pool, latePaymentInterest));
-            if (lateSlice > 0) {
-                allocations.push({ component: "LATE_INTEREST", amount: lateSlice });
-                pool = (0, money_1.subMoney)(pool, lateSlice);
+            // ── 10. ALOCAÇÃO COMPLETA (prestação principal + prestações seguintes) → payment_allocations ──
+            if (allAllocationRows.length > 0) {
+                yield paymentsV2Models_1.PaymentAllocationModel.bulkCreate(allAllocationRows.map((a) => ({
+                    payment_id: tranzactionId,
+                    amortization_loan_id: a.amortization_loan_id,
+                    component: a.component,
+                    amount: a.amount,
+                })), { transaction: t });
             }
-            const rateAmount = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("rateAmount")));
-            const interestSlice = (0, money_1.round2)(Math.min(pool, rateAmount));
-            if (interestSlice > 0) {
-                allocations.push({ component: "INTEREST", amount: interestSlice });
-                pool = (0, money_1.subMoney)(pool, interestSlice);
-            }
-            const capitalSlice = (0, money_1.round2)(Math.min(pool, saldoEmFalta));
-            if (capitalSlice > 0) {
-                allocations.push({ component: "CAPITAL", amount: capitalSlice });
-                pool = (0, money_1.subMoney)(pool, capitalSlice);
-            }
-            // Resíduo por arredondamento — nunca descartar cêntimos
-            if (pool > 0.005) {
-                allocations.push({ component: "CAPITAL", amount: (0, money_1.round2)(pool) });
-            }
-            yield paymentsV2Models_1.PaymentAllocationModel.bulkCreate(allocations.map((a) => ({
-                payment_id: tranzactionId,
-                amortization_loan_id: Number(amortizationLoanId),
-                component: a.component,
-                amount: a.amount,
-            })), { transaction: t });
-            // ── 10.b SALDO DA CONTA DE DESTINO — DENTRO da transacção ──
-            // Bloqueia a linha (FOR UPDATE), incrementa o saldo e cria o lançamento
-            // no extrato real (bank_transactions) no MESMO commit do pagamento.
-            // O movimento de caixa pós-commit usa skipAccountLedger → sem duplo
-            // crédito do mesmo dinheiro.
+            // ── 10.b SALDO DA CONTA DE DESTINO — CREDITA O VALOR TOTAL RECEBIDO (payAmount) ──
             const { creditAccountInTransaction } = yield Promise.resolve().then(() => __importStar(require("../services/treasuryService")));
             yield creditAccountInTransaction({
                 companyId: loanCompanyId,
                 accountId: bankAccountId,
-                amount: appliedAmount,
+                amount: payAmount,
                 description: `Reembolso de prestação — conta ${accountNumber}`,
                 userId: receivedBy,
-                cashRegisterId: Number((_g = req.cashRegister) === null || _g === void 0 ? void 0 : _g.id) || null,
+                cashRegisterId: Number((_h = req.cashRegister) === null || _h === void 0 ? void 0 : _h.id) || null,
                 referenceType: "tranzactions",
                 referenceId: tranzactionId,
                 transaction: t,
@@ -834,82 +978,39 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 entity: "accounts",
                 entity_id: bankAccountId,
                 before_data: null,
-                after_data: { tranzactionId, amount: appliedAmount },
+                after_data: { tranzactionId, amount: payAmount },
             }, { transaction: t });
-            // ── 11. EXCESSO → abate a(s) próxima(s) prestação(ões) pendente(s) do
-            // mesmo crédito (ordem crescente); só vai para customer_credits o que
-            // sobrar depois de esgotar todas as prestações em aberto (troco nunca
-            // desaparece, mas prioriza-se a liquidação antecipada do crédito).
-            const { DebtModel } = yield Promise.resolve().then(() => __importStar(require("../database/models/DebtModel")));
-            let remainingOverpay = overpayAmount;
-            const overpayAllocations = [];
-            if (remainingOverpay > 0 && acceptOverpay) {
-                const pendingInstallments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
-                    where: {
-                        loanId: installment.getDataValue("loanId"),
-                        id: { [sequelize_1.Op.ne]: Number(amortizationLoanId) },
-                        status: { [sequelize_1.Op.ne]: 1 }, // ainda não totalmente paga
-                    },
-                    order: [["installmentOrder", "ASC"]],
-                    transaction: t,
-                    lock: t.LOCK.UPDATE,
-                });
-                for (const next of pendingInstallments) {
-                    if (remainingOverpay <= 0)
-                        break;
-                    const nextValue = (0, money_1.round2)((0, money_1.num)(next.getDataValue("installment")));
-                    const nextPaid = (0, money_1.round2)((0, money_1.num)(next.getDataValue("paidAmount")));
-                    const nextOwed = (0, money_1.round2)(Math.max(0, nextValue - nextPaid));
-                    if (nextOwed <= 0)
-                        continue;
-                    const applyToNext = (0, money_1.round2)(Math.min(remainingOverpay, nextOwed));
-                    const newNextPaid = (0, money_1.round2)(nextPaid + applyToNext);
-                    const nextFull = (0, money_1.moneyGte)(newNextPaid, nextValue);
-                    const nextDebtAmount = (0, money_1.round2)(Math.max(0, nextValue - newNextPaid));
-                    yield AmortizationLoanModel_1.AmorizationLoanModel.update({
-                        status: nextFull ? 1 : -1,
-                        paidAmount: newNextPaid,
-                        remainingBalance: nextFull ? 0 : nextDebtAmount,
-                    }, { where: { id: next.getDataValue("id") }, transaction: t });
-                    // Mesma transacção/recibo original — só regista a alocação na
-                    // prestação seguinte (sem duplicar o dinheiro já recebido).
-                    yield paymentsV2Models_1.PaymentAllocationModel.create({
-                        payment_id: tranzactionId,
-                        amortization_loan_id: Number(next.getDataValue("id")),
-                        component: "CAPITAL",
-                        amount: applyToNext,
-                    }, { transaction: t });
-                    if (nextFull) {
-                        yield DebtModel.destroy({ where: { amortisationId: next.getDataValue("id") }, transaction: t });
+            // ── 11. Persiste abatimentos nas prestações seguintes + eventual crédito a favor ──
+            for (const nextUpd of nextInstallmentUpdates) {
+                yield AmortizationLoanModel_1.AmorizationLoanModel.update(Object.assign({ status: nextUpd.status, paidAmount: nextUpd.paidAmount, remainingBalance: nextUpd.fullyPaid ? 0 : nextUpd.remainingBalance }, (nextUpd.lateSlice > 0
+                    ? {
+                        mora_amount: (0, money_1.round2)(nextUpd.prevMoraAmount + nextUpd.lateSlice),
+                        mora_days: nextUpd.moraDays,
+                    }
+                    : {})), { where: { id: nextUpd.id }, transaction: t });
+                if (nextUpd.fullyPaid) {
+                    yield DebtModel.destroy({ where: { amortisationId: nextUpd.id }, transaction: t });
+                }
+                else {
+                    const nextDebt = yield DebtModel.findOne({
+                        where: { amortisationId: nextUpd.id },
+                        transaction: t,
+                    });
+                    if (nextDebt) {
+                        yield DebtModel.update({ debtAmount: nextUpd.remainingBalance }, { where: { id: nextDebt.getDataValue("id") }, transaction: t });
                     }
                     else {
-                        const nextDebt = yield DebtModel.findOne({
-                            where: { amortisationId: next.getDataValue("id") },
-                            transaction: t,
-                        });
-                        if (nextDebt) {
-                            yield DebtModel.update({ debtAmount: nextDebtAmount }, { where: { id: nextDebt.getDataValue("id") }, transaction: t });
-                        }
-                        else {
-                            yield DebtModel.create({
-                                companyId: loanCompanyId,
-                                customerId: tranzaction.getDataValue("customerId") || installment.getDataValue("customerId"),
-                                accountNumber: String(accountNumber),
-                                loanId: realLoanId,
-                                amortisationId: Number(next.getDataValue("id")),
-                                debtAmount: nextDebtAmount,
-                                updatedBy: String(body.staffName || ""),
-                                dateInserted: payDate,
-                            }, { transaction: t });
-                        }
+                        yield DebtModel.create({
+                            companyId: loanCompanyId,
+                            customerId: tranzaction.getDataValue("customerId") || nextUpd.customerId,
+                            accountNumber: String(accountNumber),
+                            loanId: realLoanId,
+                            amortisationId: nextUpd.id,
+                            debtAmount: nextUpd.remainingBalance,
+                            updatedBy: String(body.staffName || ""),
+                            dateInserted: payDate,
+                        }, { transaction: t });
                     }
-                    overpayAllocations.push({
-                        amortizationLoanId: Number(next.getDataValue("id")),
-                        installmentOrder: next.getDataValue("installmentOrder"),
-                        amount: applyToNext,
-                        fullyPaid: nextFull,
-                    });
-                    remainingOverpay = (0, money_1.round2)(remainingOverpay - applyToNext);
                 }
             }
             // Sobra sem prestação seguinte onde abater → crédito a favor do cliente.
@@ -924,14 +1025,14 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                     status: "ACTIVE",
                 }, { transaction: t });
             }
-            // ── 12. Actualiza a prestação (mesma transacção) ──
-            yield AmortizationLoanModel_1.AmorizationLoanModel.update(Object.assign({ status: newStatus, paidAmount: finalPaidAmount, remainingBalance: isFullPayment ? 0 : debtAmount }, (latePaymentInterest > 0
+            // ── 12. Actualiza a prestação principal (mesma transacção) ──
+            yield AmortizationLoanModel_1.AmorizationLoanModel.update(Object.assign({ status: newStatus, paidAmount: finalPaidAmount, remainingBalance: isFullPayment ? 0 : debtAmount }, (primarySlice.lateSlice > 0
                 ? {
-                    mora_amount: (0, money_1.round2)((0, money_1.num)(installment.getDataValue("mora_amount")) + latePaymentInterest),
+                    mora_amount: (0, money_1.round2)((0, money_1.num)(installment.getDataValue("mora_amount")) + primarySlice.lateSlice),
                     mora_days: Math.max(0, (0, moment_1.default)(payDate).diff((0, moment_1.default)(dueDate), "days")),
                 }
                 : {})), { where: { id: Number(amortizationLoanId) }, transaction: t });
-            // ── 13. Dívida parcial — mesma transacção ──
+            // ── 13. Dívida parcial da prestação principal — mesma transacção ──
             if (!isFullPayment) {
                 const existingDebt = yield DebtModel.findOne({
                     where: { amortisationId: Number(amortizationLoanId) },
@@ -968,33 +1069,44 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 after_data: {
                     paidAmount: finalPaidAmount,
                     status: newStatus,
+                    totalPaid: payAmount,
                     amount: appliedAmount,
-                    latePaymentInterest,
+                    capital: totalCapitalAllocated,
+                    interest: totalInterestAllocated,
+                    latePaymentInterest: totalLateAllocated,
                     overpayAmount,
                     overpayAppliedToNextInstallments: overpayAllocations,
                     overpayAsCredit: remainingOverpay,
+                    breakdown: breakdownItems,
                     reference: refNormalized,
                 },
             }, { transaction: t });
             // ── 15. RECIBO LEGAL — DENTRO da transacção (REGRA DE OURO AT) ──
-            // Numeração sequencial (FOR UPDATE), selo SHA-256 + QR e PDF no mesmo
-            // commit: se o PDF falhar, o pagamento INTEIRO sofre rollback — nunca
-            // existe pagamento sem recibo nem recibo sem pagamento.
+            // Valor no recibo TAXATIVAMENTE igual a payAmount + discriminação congelada.
             const { emitReciboInTransaction } = yield Promise.resolve().then(() => __importStar(require("../services/reciboService")));
             const reciboEmitido = yield emitReciboInTransaction({
                 tranzactionId,
                 companyId: loanCompanyId,
                 createdBy: receivedBy,
                 ip: clientIp,
+                alocacaoDetalhe: {
+                    valor_digitado: payAmount,
+                    itens: breakdownItems,
+                    credito_cliente: remainingOverpay,
+                },
                 transaction: t,
             });
             return {
                 tranzactionId,
+                totalPaid: payAmount,
                 appliedAmount,
-                latePaymentInterest,
+                totalCapitalAllocated,
+                totalInterestAllocated,
+                latePaymentInterest: totalLateAllocated,
                 overpayAmount,
                 overpayAppliedToNextInstallments: overpayAllocations,
                 overpayAsCredit: remainingOverpay,
+                breakdown: breakdownItems,
                 walletId,
                 realLoanId,
                 bankAccountId,
@@ -1003,7 +1115,7 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
             };
         }));
         // ── PÓS-COMMIT (best-effort — falha NÃO desfaz o pagamento) ──
-        // Caixa: abre transacção própria → chamado APÓS o commit principal.
+        // Caixa: movimento único REEMBOLSO com o total efectivamente recebido (result.totalPaid === payAmount).
         try {
             const { recordPayment } = yield Promise.resolve().then(() => __importStar(require("../services/cashRegisterService")));
             const openRegister = req.cashRegister;
@@ -1015,21 +1127,12 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                     amortizationLoanId: Number(amortizationLoanId),
                     tranzactionId: result.tranzactionId,
                     customerId: null,
-                    // Movimento único REEMBOLSO com o total recebido. appliedAmount JÁ
-                    // inclui a mora (a alocação consome LATE_INTEREST primeiro) e é igual
-                    // a tranzactions.totalAmount — a reconciliação do fecho compara estes
-                    // dois valores. Separar a mora num movimento JUROS_MORA extra (como
-                    // antes) inflacionava o caixa exactamente pela mora.
-                    amount: result.appliedAmount,
+                    amount: result.totalPaid,
                     lateInterest: 0,
                     adminFee: 0,
                     accountNumber,
-                    // methodToTreasury: código legado (1/3/6/7…) → CASH/BANK/MPESA/EMOLA.
-                    // Antes lia body.payment_method (inexistente) → caixa via CASH.
                     paymentMethod: (0, paymentMethodMap_1.methodToTreasury)(body.paymentMethod),
                     bankAccountId: result.bankAccountId,
-                    // O saldo da conta destino foi creditado no passo 10.b (mesma
-                    // transacção SQL) — o movimento de caixa não pode creditar de novo.
                     skipAccountLedger: true,
                 });
             }
@@ -1040,15 +1143,16 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
         // ── RAZÃO CONTABILÍSTICO (Partidas Dobradas): Débito Tesouraria / Crédito Carteira e Juros ──
         try {
             const { recordRepaymentLedger } = yield Promise.resolve().then(() => __importStar(require("../services/generalLedgerService")));
-            const totalAmount = Number(result.appliedAmount || 0);
-            const late = Number(result.latePaymentInterest || 0);
-            const netPrincipalAndInterest = Math.max(0, totalAmount - late);
+            const totalAmount = (0, money_1.round2)(Number(result.totalPaid || 0));
+            const late = (0, money_1.round2)(Number(result.latePaymentInterest || 0));
+            const interest = (0, money_1.round2)(Number(result.totalInterestAllocated || 0));
+            const capitalAndCredit = (0, money_1.round2)(Math.max(0, totalAmount - late - interest));
             yield recordRepaymentLedger({
                 companyId: Number(companyId),
                 tranzactionId: result.tranzactionId,
                 loanId: result.realLoanId,
-                capital: netPrincipalAndInterest,
-                interest: 0,
+                capital: capitalAndCredit,
+                interest,
                 lateInterest: late,
                 paymentMethod: (0, paymentMethodMap_1.methodToTreasury)(body.paymentMethod),
                 bankAccountId: result.bankAccountId,
@@ -1079,12 +1183,16 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
         try {
             const customer = yield CustomerModel_1.CustomerModel.findOne({ where: { accountNumber } });
             if (customer && companyId) {
+                const extraApplied = result.overpayAppliedToNextInstallments || [];
+                const extraMsg = extraApplied.length > 0
+                    ? ` Inclui abatimento na(s) prestação(ões) ${extraApplied.map((e) => e.installmentOrder).join(", ")}.`
+                    : "";
                 yield NotificationModel_1.NotificationModel.create({
                     companyId,
                     recipientType: "customer",
                     recipientId: customer.id,
                     title: "Pagamento confirmado",
-                    message: `O seu pagamento de ${Number(result.appliedAmount).toLocaleString("pt-MZ")} MZN foi registado com sucesso.`,
+                    message: `O seu pagamento de ${Number(result.totalPaid).toLocaleString("pt-MZ", { minimumFractionDigits: 2 })} MZN foi registado com sucesso.${extraMsg}`,
                     type: "payment_received",
                     referenceId: result.tranzactionId,
                     isRead: false,
@@ -1109,12 +1217,10 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 loanId: result.realLoanId,
                 amortizationLoanId: Number(amortizationLoanId),
                 accountNumber,
-                paidAmount: result.appliedAmount,
+                paidAmount: result.totalPaid,
                 latePaymentInterest: result.latePaymentInterest,
                 paymentDate: payDate,
                 reference: String(tranzactionReference),
-                // Recibo emitido no passo 15 (ou regenerado acima) — vai no SMS com o
-                // número e o link de validação (envio automático do recibo por SMS).
                 reciboNumeros: (recibo === null || recibo === void 0 ? void 0 : recibo.numero) ? [String(recibo.numero)] : null,
             });
         }
@@ -1129,19 +1235,23 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
             bank_account_id: result.bankAccountId,
             destination: result.destAccountName,
             allocation: {
+                totalPaid: result.totalPaid,
                 applied: result.appliedAmount,
+                capital: result.totalCapitalAllocated,
+                interest: result.totalInterestAllocated,
                 lateInterest: result.latePaymentInterest,
                 overpay: result.overpayAmount,
                 overpayAppliedToNextInstallments: result.overpayAppliedToNextInstallments || [],
                 overpayAsCredit: result.overpayAsCredit || 0,
+                breakdown: result.breakdown || [],
             },
-            recibo: recibo ? { id: Number(recibo.id), numero: recibo.numero, hash: recibo.hash || null, pdf_url: `/api/recibos/${Number(recibo.id)}/pdf`, pdf_path: recibo.pdf_url || null, qr_url: recibo.qr_url || null } : null,
+            recibo: recibo ? { id: Number(recibo.id), numero: recibo.numero, hash: recibo.hash || null, pdf_url: `/api/recibos/${Number(recibo.id)}/pdf`, pdf_path: recibo.pdf_url || null, qr_url: recibo.qr_url || null, valor_pago: result.totalPaid, alocacao_detalhe: { valor_digitado: result.totalPaid, itens: result.breakdown || [], credito_cliente: result.overpayAsCredit || 0 } } : null,
         };
         // Guarda a resposta para idempotência (retries devolvem isto)
         try {
             yield paymentsV2Models_1.IdempotencyKeyModel.update({ response_status: 201, response_body: responseBody }, { where: { idem_key: idemKey } });
         }
-        catch ( /* best-effort */_f) { /* best-effort */ }
+        catch ( /* best-effort */_g) { /* best-effort */ }
         return res.status(201).send(responseBody);
     }
     catch (error) {
@@ -1150,7 +1260,7 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
             return res.status(error.http).json(error.payload);
         }
         // Corrida no índice único de referência (2 pedidos simultâneos)
-        if (String(error === null || error === void 0 ? void 0 : error.name).includes("UniqueConstraint") || String((_e = error === null || error === void 0 ? void 0 : error.original) === null || _e === void 0 ? void 0 : _e.code) === "ER_DUP_ENTRY") {
+        if (String(error === null || error === void 0 ? void 0 : error.name).includes("UniqueConstraint") || String((_f = error === null || error === void 0 ? void 0 : error.original) === null || _f === void 0 ? void 0 : _f.code) === "ER_DUP_ENTRY") {
             return res.status(409).json({
                 success: false,
                 code: "DUPLICATE_REFERENCE",
@@ -1168,7 +1278,7 @@ exports.addTranzaction = addTranzaction;
 // recibo AT, extrato bancário, caixa diário e partidas dobradas.
 // ─────────────────────────────────────────────────────────────────────────────
 const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _h, _j;
+    var _j, _k;
     // O JWT só carrega `id`; resolve-se o actor completo na BD (role, companyId, name).
     const actor = yield (0, requestActor_1.actorFromRequest)(req);
     if (!actor.id) {
@@ -1188,8 +1298,8 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
         });
     }
     const { id } = req.params;
-    const reason = String(((_h = req.body) === null || _h === void 0 ? void 0 : _h.reason) || "").trim();
-    const notifyCustomer = Boolean((_j = req.body) === null || _j === void 0 ? void 0 : _j.notifyCustomer);
+    const reason = String(((_j = req.body) === null || _j === void 0 ? void 0 : _j.reason) || "").trim();
+    const notifyCustomer = Boolean((_k = req.body) === null || _k === void 0 ? void 0 : _k.notifyCustomer);
     if (reason.length < 10) {
         return res.status(400).json({
             success: false,
@@ -1290,34 +1400,57 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
             if (!installment) {
                 throw { http: 404, payload: { success: false, message: "Prestação da transacção não encontrada." } };
             }
-            // Ler alocações ANTES de destruir (para reverter também prestações abatidas por overpay)
+            // Ler alocações ANTES de destruir (para reverter com exactidão prestação principal + prestações abatidas por overpay)
             const allAllocations = yield paymentsV2Models_1.PaymentAllocationModel.findAll({
                 where: { payment_id: Number(id) },
                 transaction: t,
             });
             const overpayByAmort = new Map();
+            let primaryAllocBalance = 0;
+            let primaryAllocLate = 0;
             let allocInterestTotal = 0;
             let allocCapitalTotal = 0;
+            let allocLateTotal = 0;
             for (const alloc of allAllocations) {
                 const aId = Number(alloc.getDataValue("amortization_loan_id"));
-                const comp = String(alloc.getDataValue("component") || "");
+                const comp = String(alloc.getDataValue("component") || "").toUpperCase();
                 const aVal = (0, money_1.round2)((0, money_1.num)(alloc.getDataValue("amount")));
                 if (comp === "INTEREST")
                     allocInterestTotal = (0, money_1.round2)(allocInterestTotal + aVal);
                 if (comp === "CAPITAL")
                     allocCapitalTotal = (0, money_1.round2)(allocCapitalTotal + aVal);
-                if (aId && aId !== amortizationLoanId && aVal > 0) {
-                    overpayByAmort.set(aId, (0, money_1.round2)((overpayByAmort.get(aId) || 0) + aVal));
+                if (comp === "LATE_INTEREST")
+                    allocLateTotal = (0, money_1.round2)(allocLateTotal + aVal);
+                if (aId === amortizationLoanId) {
+                    if (comp === "LATE_INTEREST") {
+                        primaryAllocLate = (0, money_1.round2)(primaryAllocLate + aVal);
+                    }
+                    else if (comp === "INTEREST" || comp === "CAPITAL") {
+                        primaryAllocBalance = (0, money_1.round2)(primaryAllocBalance + aVal);
+                    }
+                }
+                else if (aId && aVal > 0) {
+                    const prev = overpayByAmort.get(aId) || { balance: 0, late: 0 };
+                    if (comp === "LATE_INTEREST") {
+                        prev.late = (0, money_1.round2)(prev.late + aVal);
+                    }
+                    else if (comp === "INTEREST" || comp === "CAPITAL") {
+                        prev.balance = (0, money_1.round2)(prev.balance + aVal);
+                    }
+                    overpayByAmort.set(aId, prev);
                 }
             }
             const installmentValue = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("installment")));
             const paidAmount = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("paidAmount")));
             const prevInstallmentStatus = Number(installment.getDataValue("status"));
             const prevMoraAmount = (0, money_1.round2)((0, money_1.num)(installment.getDataValue("mora_amount")));
-            const paidTowardsBalance = (0, money_1.round2)(Math.max(0, (0, money_1.subMoney)(amount, lateCharged)));
+            const effectivePrimaryLate = allAllocations.length > 0 ? primaryAllocLate : lateCharged;
+            const paidTowardsBalance = allAllocations.length > 0
+                ? primaryAllocBalance
+                : (0, money_1.round2)(Math.max(0, (0, money_1.subMoney)(amount, lateCharged)));
             const newPaid = (0, money_1.round2)(Math.max(0, paidAmount - paidTowardsBalance));
             const newStatus = newPaid <= 0 ? 0 : (0, money_1.moneyGte)(newPaid, installmentValue) ? 1 : -1;
-            const newMoraAmount = (0, money_1.round2)(Math.max(0, prevMoraAmount - lateCharged));
+            const newMoraAmount = (0, money_1.round2)(Math.max(0, prevMoraAmount - effectivePrimaryLate));
             const reversedAt = new Date();
             // 5. Transacção → REVERSED + active_ref = NULL (liberta a referência para o cliente certo)
             yield tranzaction.update({
@@ -1341,9 +1474,9 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                     yield reciboOriginal.update({ status: "ANULADO", annulment_reason: reason }, { transaction: t });
                 }
             }
-            catch ( /* tabela recibo indisponível */_k) { /* tabela recibo indisponível */ }
+            catch ( /* tabela recibo indisponível */_l) { /* tabela recibo indisponível */ }
             // 7. Restaura a prestação principal + dívida parcial
-            yield installment.update(Object.assign({ status: newStatus, paidAmount: newPaid, remainingBalance: newPaid <= 0 ? installmentValue : (0, money_1.round2)(installmentValue - newPaid) }, (lateCharged > 0 ? { mora_amount: newMoraAmount } : {})), { transaction: t });
+            yield installment.update(Object.assign({ status: newStatus, paidAmount: newPaid, remainingBalance: newPaid <= 0 ? installmentValue : (0, money_1.round2)(installmentValue - newPaid) }, (effectivePrimaryLate > 0 ? { mora_amount: newMoraAmount } : {})), { transaction: t });
             const { DebtModel } = yield Promise.resolve().then(() => __importStar(require("../database/models/DebtModel")));
             const syncInstallmentDebt = (targetAmortId, targetInstallmentValue, targetNewPaid, targetNewStatus, targetCustomerId) => __awaiter(void 0, void 0, void 0, function* () {
                 if (targetNewStatus === 1) {
@@ -1375,7 +1508,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
             yield syncInstallmentDebt(amortizationLoanId, installmentValue, newPaid, newStatus, customerId);
             // 8. Reverter prestações seguintes afectadas por excedente (overpay)
             const reversedExtraInstallments = [];
-            for (const [extraAmortId, extraVal] of overpayByAmort.entries()) {
+            for (const [extraAmortId, extraObj] of overpayByAmort.entries()) {
                 const extraInst = yield AmortizationLoanModel_1.AmorizationLoanModel.findByPk(extraAmortId, {
                     lock: t.LOCK.UPDATE,
                     transaction: t,
@@ -1384,17 +1517,15 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                     continue;
                 const extraInstValue = (0, money_1.round2)((0, money_1.num)(extraInst.getDataValue("installment")));
                 const extraPrevPaid = (0, money_1.round2)((0, money_1.num)(extraInst.getDataValue("paidAmount")));
-                const extraNewPaid = (0, money_1.round2)(Math.max(0, extraPrevPaid - extraVal));
+                const extraPrevMora = (0, money_1.round2)((0, money_1.num)(extraInst.getDataValue("mora_amount")));
+                const extraNewPaid = (0, money_1.round2)(Math.max(0, extraPrevPaid - extraObj.balance));
                 const extraNewStatus = extraNewPaid <= 0 ? 0 : (0, money_1.moneyGte)(extraNewPaid, extraInstValue) ? 1 : -1;
-                yield extraInst.update({
-                    status: extraNewStatus,
-                    paidAmount: extraNewPaid,
-                    remainingBalance: extraNewPaid <= 0 ? extraInstValue : (0, money_1.round2)(extraInstValue - extraNewPaid),
-                }, { transaction: t });
+                const extraNewMora = (0, money_1.round2)(Math.max(0, extraPrevMora - extraObj.late));
+                yield extraInst.update(Object.assign({ status: extraNewStatus, paidAmount: extraNewPaid, remainingBalance: extraNewPaid <= 0 ? extraInstValue : (0, money_1.round2)(extraInstValue - extraNewPaid) }, (extraObj.late > 0 ? { mora_amount: extraNewMora } : {})), { transaction: t });
                 yield syncInstallmentDebt(extraAmortId, extraInstValue, extraNewPaid, extraNewStatus, Number(extraInst.getDataValue("customerId")) || customerId);
                 reversedExtraInstallments.push({
                     amortizationLoanId: extraAmortId,
-                    amount: extraVal,
+                    amount: (0, money_1.round2)(extraObj.balance + extraObj.late),
                     newPaid: extraNewPaid,
                     newStatus: extraNewStatus,
                 });
@@ -1495,6 +1626,7 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                     reciboOriginalNumero,
                 },
             }, { transaction: t });
+            const effectiveTotalLate = allAllocations.length > 0 ? allocLateTotal : lateCharged;
             return {
                 tranzactionId: Number(id),
                 companyId: txCompanyId,
@@ -1503,9 +1635,9 @@ const reverseTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, funct
                 customerId,
                 accountNumber,
                 amountReversed: totalAmountVal,
-                capitalReversed: allocCapitalTotal > 0 ? allocCapitalTotal : (0, money_1.round2)(Math.max(0, totalAmountVal - lateCharged - allocInterestTotal)),
+                capitalReversed: (0, money_1.round2)(Math.max(0, totalAmountVal - effectiveTotalLate - allocInterestTotal)),
                 interestReversed: allocInterestTotal,
-                lateReversed: lateCharged,
+                lateReversed: effectiveTotalLate,
                 paymentMethodCode,
                 treasuryMethod: (0, paymentMethodMap_1.methodToTreasury)(paymentMethodCode),
                 paymentDate,
@@ -1611,7 +1743,7 @@ exports.reverseTranzaction = reverseTranzaction;
 // UPDATE — COM GUARDAS (recibo emitido → use estorno; REVERSED → imutável)
 // ─────────────────────────────────────────────────────────────────────────────
 const updateTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _l;
+    var _m;
     const { id } = req.params;
     // Guarda 1: recibo emitido → edição proibida (documento legal AT)
     try {
@@ -1624,7 +1756,7 @@ const updateTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, functi
             });
         }
     }
-    catch ( /* tabela recibo indisponível — segue para as restantes guardas */_m) { /* tabela recibo indisponível — segue para as restantes guardas */ }
+    catch ( /* tabela recibo indisponível — segue para as restantes guardas */_o) { /* tabela recibo indisponível — segue para as restantes guardas */ }
     // Guarda 2: transacção REVERSED é imutável
     let beforeData = null;
     try {
@@ -1645,12 +1777,12 @@ const updateTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, functi
             notes: tranzaction.getDataValue("notes"),
         };
     }
-    catch ( /* segue */_o) { /* segue */ }
+    catch ( /* segue */_p) { /* segue */ }
     // Guarda 3: whitelist de campos — valores monetários NUNCA por aqui
     const allowedFields = ["phoneNumber", "description", "notes", "receiptUrl"];
     const patch = {};
     for (const field of allowedFields) {
-        if (((_l = req.body) === null || _l === void 0 ? void 0 : _l[field]) !== undefined)
+        if (((_m = req.body) === null || _m === void 0 ? void 0 : _m[field]) !== undefined)
             patch[field] = req.body[field];
     }
     if (Object.keys(patch).length === 0) {

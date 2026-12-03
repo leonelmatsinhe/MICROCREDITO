@@ -59,23 +59,42 @@
           </div>
 
           <div class="ticket-breakdown q-mt-xs">
-            <div class="row justify-between ticket-row" v-if="Number(reciboData.capital_pago || reciboData.amount) > 0">
+            <div class="row justify-between ticket-row" v-if="capitalTotal > 0">
               <span>Amortização Capital:</span>
-              <span>{{ formatMoney(reciboData.capital_pago || reciboData.amount) }}</span>
+              <span>{{ formatMoney(capitalTotal) }}</span>
             </div>
-            <div class="row justify-between ticket-row" v-if="Number(reciboData.juros_pagos) > 0">
+            <div class="row justify-between ticket-row" v-if="jurosTotal > 0">
               <span>Juros Contratuais:</span>
-              <span>{{ formatMoney(reciboData.juros_pagos) }}</span>
+              <span>{{ formatMoney(jurosTotal) }}</span>
             </div>
-            <div class="row justify-between ticket-row text-negative" v-if="Number(reciboData.mora_paga || reciboData.latePaymentInterest) > 0">
+            <div class="row justify-between ticket-row text-negative" v-if="moraTotal > 0">
               <span>Juros de Mora:</span>
-              <span>+{{ formatMoney(reciboData.mora_paga || reciboData.latePaymentInterest) }}</span>
+              <span>+{{ formatMoney(moraTotal) }}</span>
             </div>
-            <div class="row justify-between ticket-row text-positive" v-if="Number(reciboData.desconto || reciboData.discountAmount) > 0">
+            <div class="row justify-between ticket-row text-primary" v-if="creditoCliente > 0">
+              <span>Crédito a Favor:</span>
+              <span>{{ formatMoney(creditoCliente) }}</span>
+            </div>
+            <div class="row justify-between ticket-row text-positive" v-if="Number(reciboData.valor_desconto || reciboData.desconto || reciboData.discountAmount) > 0">
               <span>Desconto Aplicado:</span>
-              <span>-{{ formatMoney(reciboData.desconto || reciboData.discountAmount) }}</span>
+              <span>-{{ formatMoney(reciboData.valor_desconto || reciboData.desconto || reciboData.discountAmount) }}</span>
             </div>
           </div>
+
+          <template v-if="discriminacaoItens.length > 0">
+            <div class="ticket-divider">--------------------------------</div>
+            <div class="ticket-section-title">VALORES ABATIDOS POR PARCELA</div>
+            <div v-for="(it, idx) in discriminacaoItens" :key="idx" class="q-mb-xs">
+              <div class="row justify-between ticket-row">
+                <strong>{{ it.ordem }} ({{ it.estado_apos === 'LIQUIDADA' ? 'Liq.' : 'Parcial' }})</strong>
+                <strong>{{ formatMoney(it.valor_abatido) }}</strong>
+              </div>
+              <div class="ticket-row" style="font-size: 9.5px; color: #4b5563">
+                <span>Cap: {{ formatMoney(it.capital) }} · Jur: {{ formatMoney(it.juros) }}</span>
+                <span>Saldo: {{ formatMoney(it.saldo_apos) }}</span>
+              </div>
+            </div>
+          </template>
 
           <div class="ticket-divider">================================</div>
 
@@ -86,13 +105,13 @@
           </div>
 
           <div class="ticket-row q-mt-xs">
-            <strong>Método:</strong> {{ methodLabel(reciboData.payment_method || reciboData.paymentMethod) }}
+            <strong>Método:</strong> {{ reciboData.metodo_pagamento_desc || reciboData.metodo_pagamento || methodLabel(reciboData.payment_method || reciboData.paymentMethod) }}
           </div>
           <div class="ticket-row" v-if="reciboData.referencia || reciboData.tranzactionReference">
             <strong>Referência:</strong> {{ reciboData.referencia || reciboData.tranzactionReference }}
           </div>
-          <div class="ticket-row" v-if="reciboData.saldo_devedor_restante !== undefined && reciboData.saldo_devedor_restante !== null">
-            <strong>Saldo Devedor:</strong> {{ formatMoney(reciboData.saldo_devedor_restante) }}
+          <div class="ticket-row" v-if="saldoRestante !== null">
+            <strong>Saldo Devedor:</strong> {{ formatMoney(saldoRestante) }}
           </div>
 
           <div class="ticket-divider">--------------------------------</div>
@@ -144,6 +163,28 @@ const isOpen = computed({
 })
 
 const reciboData = computed(() => props.recibo || {})
+
+const parsedDetalhe = computed(() => {
+  const raw = reciboData.value.alocacao_detalhe
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw) } catch { return null }
+  }
+  return typeof raw === 'object' ? raw : null
+})
+
+const discriminacaoItens = computed(() => {
+  return Array.isArray(parsedDetalhe.value?.itens) ? parsedDetalhe.value.itens : []
+})
+
+const creditoCliente = computed(() => Number(parsedDetalhe.value?.credito_cliente || 0))
+const capitalTotal = computed(() => Number(reciboData.value.valor_capital ?? reciboData.value.capital_pago ?? 0))
+const jurosTotal = computed(() => Number(reciboData.value.valor_juros ?? reciboData.value.juros_pagos ?? 0))
+const moraTotal = computed(() => Number(reciboData.value.valor_mora ?? reciboData.value.mora_paga ?? reciboData.value.latePaymentInterest ?? 0))
+const saldoRestante = computed(() => {
+  const v = reciboData.value.saldo_restante ?? reciboData.value.saldo_devedor_restante
+  return v !== undefined && v !== null ? Number(v) : null
+})
 
 function installmentLabel(order) {
   if (!order) return '—'

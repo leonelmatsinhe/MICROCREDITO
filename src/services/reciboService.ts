@@ -15,7 +15,12 @@ import { CompanyModel } from "../database/models/CompanyModel";
 import { AmorizationLoanModel } from "../database/models/AmortizationLoanModel";
 import { FinancingWalletModel } from "../database/models/FinancingWalletModel";
 import { AccountModel } from "../database/models/AccountModel";
-import { AuditLogModel } from "../database/models/paymentsV2Models";
+import { AuditLogModel, CustomerCreditModel, PaymentAllocationModel } from "../database/models/paymentsV2Models";
+import {
+  normalizeInstallmentOrder,
+  ReciboAlocacaoDetalhe,
+  ReciboAlocacaoItem,
+} from "./paymentAllocationHelper";
 
 /**
  * RECIBOS — NUMERAÇÃO SEQUENCIAL LEGAL (AUTORIDADE TRIBUTÁRIA DE MOÇAMBIQUE)
@@ -133,15 +138,47 @@ const PURPOSE_LABELS: Record<string, string> = {
  */
 export const resolvePaymentMethod = async (
   value: any,
-  companyId: number
+  companyId: number,
+  bankAccountId?: any
 ): Promise<{ label: string; description: string }> => {
-  if (value === null || value === undefined || value === "") {
+  const raw = value === null || value === undefined ? "" : String(value).trim();
+  const legacy = raw ? LEGACY_METHOD_LABELS[raw.toUpperCase()] : undefined;
+
+  // 1) Conta destino explícita (`tranzactions.bank_account_id`) — fonte prioritária nos pagamentos V2.
+  const explicitAccId = Number(bankAccountId);
+  if (Number.isFinite(explicitAccId) && explicitAccId > 0) {
+    try {
+      const account: any = (await AccountModel.findOne({
+        where: { id: explicitAccId, companyId },
+        raw: true,
+      })) as any;
+      if (account) {
+        const banco = String(account.bank_name || account.accountDescription || `Conta ${explicitAccId}`);
+        const tipo = PURPOSE_LABELS[String(account.purpose)] || String(account.purpose || "").toLowerCase();
+        const numero = account.accountNumber ? ` · ${account.accountNumber}` : "";
+        const canalPrefix =
+          legacy && !banco.toLowerCase().replace(/[^a-z0-9]/g, "").includes(legacy.toLowerCase().replace(/[^a-z0-9]/g, ""))
+            ? `${legacy} · `
+            : "";
+        return {
+          label: legacy || banco,
+          description: `${canalPrefix}${banco}${numero}${tipo ? ` · ${tipo}` : ""}`,
+        };
+      }
+    } catch {
+      /* tabela de contas indisponível — segue para os códigos legados */
+    }
+  }
+
+  if (!raw) {
     return { label: "—", description: "Não indicado" };
   }
 
-  const raw = String(value).trim();
+  // 2) Códigos legados (1..8) / da tesouraria (CASH/BANK/MPESA/EMOLA) — verificado ANTES
+  // de procurar accounts.id para nunca confundir o código 6 (e-Mola) com a conta id=6.
+  if (legacy) return { label: legacy, description: legacy };
 
-  // 1) Pode ser o id de uma conta (é assim que alguns ecrãs gravam o método).
+  // 3) Alguns ecrãs legados gravavam o id da conta (>8) directamente em paymentMethod.
   const asId = Number(raw);
   if (Number.isFinite(asId) && asId > 0) {
     try {
@@ -159,15 +196,10 @@ export const resolvePaymentMethod = async (
         };
       }
     } catch {
-      /* tabela de contas indisponível — segue para os códigos legados */
+      /* segue para texto literal */
     }
   }
 
-  // 2) Códigos legados / da tesouraria.
-  const legacy = LEGACY_METHOD_LABELS[raw.toUpperCase()];
-  if (legacy) return { label: legacy, description: legacy };
-
-  // 3) Contas pelo nome (ex.: "MPESA", "BANK" já tratados acima).
   return { label: raw, description: raw };
 };
 
@@ -281,9 +313,9 @@ export const ensureReciboSeal = async (reciboId: number, force = false, transact
   let metodoDesc: string | null = null;
   if (!recibo.metodo_pagamento_desc && recibo.tranzactionId) {
     try {
-      const tx: any = (await TranzactionModel.findByPk(Number(recibo.tranzactionId), { raw: true })) as any;
+      const tx: any = (await TranzactionModel.findByPk(Number(recibo.tranzactionId), { raw: true, ...(transaction ? { transaction } : {}) })) as any;
       if (tx) {
-        const metodo = await resolvePaymentMethod(tx.paymentMethod, companyId);
+        const metodo = await resolvePaymentMethod(tx.paymentMethod, companyId, tx.bank_account_id);
         metodoLabel = metodo.label;
         metodoDesc = metodo.description;
       }
@@ -396,6 +428,228 @@ const reserveSequence = async (
   };
 };
 
+export const parseAlocacaoDetalhe = (raw: any): ReciboAlocacaoDetalhe | null => {
+  if (!raw) return null;
+  let obj: any = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== "object" || !Array.isArray(obj.itens)) return null;
+  return {
+    valor_digitado: round2(Number(obj.valor_digitado) || 0),
+    itens: obj.itens.map((it: any, idx: number) => ({
+      amortization_loan_id: Number(it.amortization_loan_id) || 0,
+      ordem: normalizeInstallmentOrder(it.ordem, idx + 1),
+      vencimento: it.vencimento ? String(it.vencimento).slice(0, 10) : null,
+      tipo: it.tipo === "ABATIMENTO_SEGUINTE" ? "ABATIMENTO_SEGUINTE" : "PRESTACAO_ACTUAL",
+      valor_prestacao: round2(Number(it.valor_prestacao) || 0),
+      valor_abatido: round2(Number(it.valor_abatido) || 0),
+      capital: round2(Number(it.capital) || 0),
+      juros: round2(Number(it.juros) || 0),
+      mora: round2(Number(it.mora) || 0),
+      saldo_antes: round2(Number(it.saldo_antes) || 0),
+      saldo_apos: round2(Number(it.saldo_apos) || 0),
+      estado_apos: it.estado_apos === "LIQUIDADA" ? "LIQUIDADA" : "PARCIAL",
+    })),
+    credito_cliente: round2(Number(obj.credito_cliente) || 0),
+  };
+};
+
+/**
+ * Reconstrói a decomposição exacta do pagamento (Capital, Juros, Mora, Crédito
+ * a favor e discriminação por prestação) a partir de `alocacaoDetalhe` fornecido
+ * ou lendo `payment_allocations` + `amortization_loans` + `customer_credits`.
+ *
+ * REGRA TAXATIVA: `valorPago` é SEMPRE igual ao valor total recebido (`totalAmount` || `amount`).
+ */
+export const resolveTranzactionBreakdown = async (
+  tranzaction: any,
+  providedDetalhe?: ReciboAlocacaoDetalhe | null,
+  transaction?: Transaction | null
+): Promise<{
+  valorPago: number;
+  valorCapital: number;
+  valorJuros: number;
+  valorMora: number;
+  valorDesconto: number;
+  alocacaoDetalhe: ReciboAlocacaoDetalhe;
+}> => {
+  const valorPago = round2(Number(tranzaction.totalAmount) || Number(tranzaction.amount) || 0);
+  const valorDesconto = round2(Number(tranzaction.discountAmount) || 0);
+  const parsedProvided = parseAlocacaoDetalhe(providedDetalhe);
+
+  if (parsedProvided && parsedProvided.itens.length > 0) {
+    const valorCapital = round2(parsedProvided.itens.reduce((s, i) => s + round2(i.capital), 0));
+    const valorJuros = round2(parsedProvided.itens.reduce((s, i) => s + round2(i.juros), 0));
+    const valorMora = round2(parsedProvided.itens.reduce((s, i) => s + round2(i.mora), 0));
+    return {
+      valorPago,
+      valorCapital,
+      valorJuros,
+      valorMora,
+      valorDesconto,
+      alocacaoDetalhe: {
+        ...parsedProvided,
+        valor_digitado: valorPago,
+      },
+    };
+  }
+
+  const txId = Number(tranzaction.id);
+  const primaryAmortId = Number(tranzaction.amortizationLoanId) || 0;
+
+  let allocRows: any[] = [];
+  let creditAmount = 0;
+  if (txId > 0) {
+    try {
+      allocRows = (await PaymentAllocationModel.findAll({
+        where: { payment_id: txId },
+        raw: true,
+        ...(transaction ? { transaction } : {}),
+      })) as any[];
+    } catch { /* fallback legado */ }
+    try {
+      const credits: any[] = (await CustomerCreditModel.findAll({
+        where: { source_payment_id: txId },
+        attributes: ["amount"],
+        raw: true,
+        ...(transaction ? { transaction } : {}),
+      })) as any[];
+      creditAmount = round2(credits.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+    } catch { /* tabela opcional */ }
+  }
+
+  if (allocRows.length > 0) {
+    const byAmort = new Map<number, { capital: number; juros: number; mora: number }>();
+    for (const r of allocRows) {
+      const aId = Number(r.amortization_loan_id);
+      const comp = String(r.component || "").toUpperCase();
+      const val = round2(Number(r.amount) || 0);
+      if (!aId || val <= 0) continue;
+      const cur = byAmort.get(aId) || { capital: 0, juros: 0, mora: 0 };
+      if (comp === "CAPITAL") cur.capital = round2(cur.capital + val);
+      else if (comp === "INTEREST") cur.juros = round2(cur.juros + val);
+      else if (comp === "LATE_INTEREST" || comp === "PENALTY") cur.mora = round2(cur.mora + val);
+      byAmort.set(aId, cur);
+    }
+
+    const amortIds = [...byAmort.keys()];
+    const amorts: any[] = amortIds.length > 0
+      ? ((await AmorizationLoanModel.findAll({
+          where: { id: { [Op.in]: amortIds } },
+          order: [["dueDate", "ASC"], ["id", "ASC"]],
+          raw: true,
+          ...(transaction ? { transaction } : {}),
+        })) as any[])
+      : [];
+    const amortMap = new Map<number, any>();
+    amorts.forEach((a) => amortMap.set(Number(a.id), a));
+
+    // Ordena: prestação principal primeiro, depois as seguintes por dueDate/id
+    const orderedIds = [
+      ...(byAmort.has(primaryAmortId) ? [primaryAmortId] : []),
+      ...amorts.map((a) => Number(a.id)).filter((id) => id !== primaryAmortId && byAmort.has(id)),
+      ...amortIds.filter((id) => id !== primaryAmortId && !amortMap.has(id)),
+    ];
+
+    const itens: ReciboAlocacaoItem[] = orderedIds.map((aId, idx) => {
+      const part = byAmort.get(aId)!;
+      const aRow = amortMap.get(aId) || {};
+      const valorPrestacao = round2(Number(aRow.installment) || 0);
+      const pagoActual = round2(Number(aRow.paidAmount) || 0);
+      const saldoApos = Number(aRow.status) === 1
+        ? 0
+        : round2(Math.max(0, valorPrestacao - pagoActual));
+      const valorAbatido = round2(part.capital + part.juros + part.mora);
+      const abatidoNoSaldo = round2(part.capital + part.juros);
+      const saldoAntes = round2(saldoApos + abatidoNoSaldo);
+      return {
+        amortization_loan_id: aId,
+        ordem: normalizeInstallmentOrder(aRow.installmentOrder, idx + 1),
+        vencimento: aRow.dueDate ? String(aRow.dueDate).slice(0, 10) : null,
+        tipo: aId === primaryAmortId ? "PRESTACAO_ACTUAL" : "ABATIMENTO_SEGUINTE",
+        valor_prestacao: valorPrestacao,
+        valor_abatido: valorAbatido,
+        capital: part.capital,
+        juros: part.juros,
+        mora: part.mora,
+        saldo_antes: saldoAntes,
+        saldo_apos: saldoApos,
+        estado_apos: Number(aRow.status) === 1 || saldoApos <= 0.005 ? "LIQUIDADA" : "PARCIAL",
+      };
+    });
+
+    const valorCapital = round2(itens.reduce((s, i) => s + i.capital, 0));
+    const valorJuros = round2(itens.reduce((s, i) => s + i.juros, 0));
+    const valorMora = round2(itens.reduce((s, i) => s + i.mora, 0));
+    const totalAllocated = round2(valorCapital + valorJuros + valorMora);
+    const effectiveCredit = creditAmount > 0 ? creditAmount : round2(Math.max(0, valorPago - totalAllocated));
+
+    return {
+      valorPago,
+      valorCapital,
+      valorJuros,
+      valorMora,
+      valorDesconto,
+      alocacaoDetalhe: {
+        valor_digitado: valorPago,
+        itens,
+        credito_cliente: effectiveCredit,
+      },
+    };
+  }
+
+  // Fallback para pagamentos legados (sem payment_allocations): juros nunca excedem o líquido pago
+  const valorMora = round2(Number(tranzaction.mora_amount) || Number(tranzaction.latePaymentInterest) || 0);
+  const liquidoSemMora = round2(Math.max(0, valorPago - valorMora));
+  const valorJuros = round2(Math.min(liquidoSemMora, Math.max(0, Number(tranzaction.interestRateAmount) || 0)));
+  const valorCapital = round2(Math.max(0, liquidoSemMora - valorJuros));
+
+  const fallbackItens: ReciboAlocacaoItem[] = [];
+  if (primaryAmortId > 0) {
+    const aRow: any = await AmorizationLoanModel.findByPk(primaryAmortId, {
+      raw: true,
+      ...(transaction ? { transaction } : {}),
+    });
+    if (aRow) {
+      const valorPrestacao = round2(Number(aRow.installment) || 0);
+      const pagoActual = round2(Number(aRow.paidAmount) || 0);
+      const saldoApos = Number(aRow.status) === 1 ? 0 : round2(Math.max(0, valorPrestacao - pagoActual));
+      fallbackItens.push({
+        amortization_loan_id: primaryAmortId,
+        ordem: normalizeInstallmentOrder(aRow.installmentOrder, 1),
+        vencimento: aRow.dueDate ? String(aRow.dueDate).slice(0, 10) : null,
+        tipo: "PRESTACAO_ACTUAL",
+        valor_prestacao: valorPrestacao,
+        valor_abatido: valorPago,
+        capital: valorCapital,
+        juros: valorJuros,
+        mora: valorMora,
+        saldo_antes: round2(saldoApos + liquidoSemMora),
+        saldo_apos: saldoApos,
+        estado_apos: Number(aRow.status) === 1 || saldoApos <= 0.005 ? "LIQUIDADA" : "PARCIAL",
+      });
+    }
+  }
+
+  return {
+    valorPago,
+    valorCapital,
+    valorJuros,
+    valorMora,
+    valorDesconto,
+    alocacaoDetalhe: {
+      valor_digitado: valorPago,
+      itens: fallbackItens,
+      credito_cliente: 0,
+    },
+  };
+};
+
 export type ReciboDetalhe = {
   recibo: any;
   empresa: any;
@@ -403,12 +657,28 @@ export type ReciboDetalhe = {
   credito: any;
   carteira: any;
   prestacoesPendentes: any[];
+  alocacaoDetalhe: ReciboAlocacaoDetalhe | null;
 };
 
 /** Lê um recibo com todo o contexto necessário para o PDF/extrato. */
 export const getReciboDetalhe = async (id: number, transaction?: Transaction | null): Promise<ReciboDetalhe | null> => {
   const recibo: any = await ReciboModel.findByPk(id, { raw: true, ...(transaction ? { transaction } : {}) });
   if (!recibo) return null;
+
+  let alocacaoDetalhe = parseAlocacaoDetalhe(recibo.alocacao_detalhe);
+  if (!alocacaoDetalhe && recibo.tranzactionId) {
+    try {
+      const tx: any = await TranzactionModel.findByPk(Number(recibo.tranzactionId), {
+        raw: true,
+        ...(transaction ? { transaction } : {}),
+      });
+      if (tx) {
+        const rebuilt = await resolveTranzactionBreakdown(tx, null, transaction);
+        alocacaoDetalhe = rebuilt.alocacaoDetalhe;
+      }
+    } catch { /* segue sem reconstrução */ }
+  }
+  recibo.alocacao_detalhe = alocacaoDetalhe;
 
   const companyId = Number(recibo.companyId);
   const empresa: any = (await CompanyModel.findByPk(companyId, { raw: true, ...(transaction ? { transaction } : {}) })) || {};
@@ -432,7 +702,7 @@ export const getReciboDetalhe = async (id: number, transaction?: Transaction | n
     })) as any[];
   }
 
-  return { recibo, empresa, cliente, credito, carteira, prestacoesPendentes };
+  return { recibo, empresa, cliente, credito, carteira, prestacoesPendentes, alocacaoDetalhe };
 };
 
 /**
@@ -464,19 +734,14 @@ export const generateReciboForTranzaction = async (params: {
   const customer: any = tranzaction.customerId
     ? (await CustomerModel.findByPk(Number(tranzaction.customerId), { raw: true })) || {}
     : {};
-  // A carteira vem do pagamento (tranzactions.walletId); só se este não a tiver
-  // é que se usa a do crédito. Assim o recibo nunca perde a origem do capital.
   const effectiveWalletId = Number(tranzaction.walletId) || Number(loan.walletId) || null;
   const wallet: any = effectiveWalletId
     ? (await FinancingWalletModel.findByPk(Number(effectiveWalletId), { raw: true })) || {}
     : {};
 
-  // Decomposição do pagamento: capital vs. juros vs. mora.
-  const valorPago = round2(Number(tranzaction.amount) || 0);
-  const valorJuros = round2(Number(tranzaction.interestRateAmount) || 0);
-  const valorMora = round2(Number(tranzaction.mora_amount) || Number(tranzaction.latePaymentInterest) || 0);
-  const valorDesconto = round2(Number(tranzaction.discountAmount) || 0);
-  const valorCapital = round2(Math.max(0, valorPago - valorJuros));
+  // Decomposição exacta e taxativa do pagamento (Capital + Juros + Mora + Crédito = Valor Pago)
+  const { valorPago, valorCapital, valorJuros, valorMora, valorDesconto, alocacaoDetalhe } =
+    await resolveTranzactionBreakdown(tranzaction);
 
   // Saldo devedor do crédito após este pagamento (todas as prestações abertas).
   let saldoRestante = 0;
@@ -491,8 +756,8 @@ export const generateReciboForTranzaction = async (params: {
     );
   }
 
-  // Método de pagamento legível (resolve contas/hidden ids e códigos legados).
-  const metodo = await resolvePaymentMethod(tranzaction.paymentMethod, Number(companyId));
+  // Método de pagamento legível (código + conta destino).
+  const metodo = await resolvePaymentMethod(tranzaction.paymentMethod, Number(companyId), tranzaction.bank_account_id);
 
   const ano = Number(moment(tranzaction.paymentDate || undefined).year()) || new Date().getFullYear();
   const serie = "REC";
@@ -524,6 +789,7 @@ export const generateReciboForTranzaction = async (params: {
         valor_mora: valorMora,
         valor_desconto: valorDesconto,
         saldo_restante: saldoRestante,
+        alocacao_detalhe: alocacaoDetalhe,
         created_by: params.createdBy ?? null,
       },
       { transaction }
@@ -574,6 +840,7 @@ export const emitReciboInTransaction = async (params: {
   companyId: number;
   createdBy?: number | null;
   ip?: string | null;
+  alocacaoDetalhe?: ReciboAlocacaoDetalhe | null;
   transaction: Transaction;
 }): Promise<ReciboEmitido> => {
   const { tranzactionId, companyId, transaction } = params;
@@ -614,11 +881,8 @@ export const emitReciboInTransaction = async (params: {
     ? (await FinancingWalletModel.findByPk(Number(effectiveWalletId), { raw: true })) || {}
     : {};
 
-  const valorPago = round2(Number(tranzaction.amount) || 0);
-  const valorJuros = round2(Number(tranzaction.interestRateAmount) || 0);
-  const valorMora = round2(Number(tranzaction.mora_amount) || Number(tranzaction.latePaymentInterest) || 0);
-  const valorDesconto = round2(Number(tranzaction.discountAmount) || 0);
-  const valorCapital = round2(Math.max(0, valorPago - valorJuros));
+  const { valorPago, valorCapital, valorJuros, valorMora, valorDesconto, alocacaoDetalhe } =
+    await resolveTranzactionBreakdown(tranzaction, params.alocacaoDetalhe || null, transaction);
 
   let saldoRestante = 0;
   if (tranzaction.loanId) {
@@ -633,7 +897,7 @@ export const emitReciboInTransaction = async (params: {
     );
   }
 
-  const metodo = await resolvePaymentMethod(tranzaction.paymentMethod, Number(companyId));
+  const metodo = await resolvePaymentMethod(tranzaction.paymentMethod, Number(companyId), tranzaction.bank_account_id);
   const ano = Number(moment(tranzaction.paymentDate || undefined).year()) || new Date().getFullYear();
   const serie = "REC";
 
@@ -665,6 +929,7 @@ export const emitReciboInTransaction = async (params: {
       valor_mora: valorMora,
       valor_desconto: valorDesconto,
       saldo_restante: saldoRestante,
+      alocacao_detalhe: alocacaoDetalhe,
       created_by: params.createdBy ?? null,
       status: "EMITIDO",
     },
@@ -801,19 +1066,19 @@ export const renderReciboPdf = async (
   const selado = await ensureReciboSeal(reciboId, false, tx);
   const detalhe = await getReciboDetalhe(reciboId, tx);
   if (!detalhe) return null;
-  const { recibo, empresa, cliente, credito, carteira, prestacoesPendentes } = detalhe;
+  const { recibo, empresa, cliente, credito, carteira, prestacoesPendentes, alocacaoDetalhe } = detalhe;
   if (!recibo) return null;
 
   const companyId = Number(recibo.companyId);
   const outDir = docsDir();
   await fs.promises.mkdir(outDir, { recursive: true });
-  // Sufixo de revisão do layout (`-r2`): ao mudar o desenho do recibo, os
+  // Sufixo de revisão do layout (`-r4`): ao mudar o desenho do recibo, os
   // pdf_url gravados na BD deixam de apontar para ficheiros existentes — assim
   // TODOS os recibos já emitidos são regenerados UMA vez com o layout actual
   // (na primeira descarga ou no job de arranque), sem consumir numeração.
   const fileName = options.compress === false
     ? `verificacao-recibo-${String(recibo.numero).replace(/[^A-Za-z0-9-]/g, "")}.pdf`
-    : `recibo-${String(recibo.numero).replace(/[^A-Za-z0-9-]/g, "")}-r3.pdf`;
+    : `recibo-${String(recibo.numero).replace(/[^A-Za-z0-9-]/g, "")}-r4.pdf`;
   const outPath = path.join(outDir, fileName);
 
   const doc = new PDFDocument({
@@ -1120,47 +1385,141 @@ export const renderReciboPdf = async (
   }
   y += 84;
 
-  // Cartão 3 — Pagamento recebido (destacado). Valor pago em tipo grande
-  // (#1a3c2a), breakdown à direita — hierarquia visual em vez de verde claro.
+  // Cartão 3 — Pagamento recebido (destacado). Valor pago TAXATIVAMENTE igual ao digitado,
+  // breakdown à direita (Capital + Juros + Mora + eventual Crédito a favor = Valor pago).
+  const creditoClienteRecibo = round2(Number(alocacaoDetalhe?.credito_cliente) || 0);
   card(106, { fill: mostrarSelo ? COLORS.lime : "#f4f9f5", stroke: mostrarSelo ? "#a5d6a7" : "#cfe3d5" });
   cardTitle("Pagamento recebido");
   doc.fillColor(COLORS.grey).font("Helvetica").fontSize(7).text("Valor pago", left + 12, y + 22, { width: 200 });
-  // 20px bold (era 32 — estourava o cartão com valores altos). Continua
-  // destacado em #1a3c2a, sem colidir com o breakdown à direita.
   doc.fillColor(COLORS.primaryDark).font("Helvetica-Bold").fontSize(20).text(fmtMoney(recibo.valor_pago), left + 12, y + 31, {
-    width: 260,
+    width: 240,
   });
-  field("Capital", fmtMoney(recibo.valor_capital), left + 280, y + 26, 110);
-  field("Juros", fmtMoney(recibo.valor_juros), left + 395, y + 26, 110);
-  field("Juros de mora", fmtMoney(recibo.valor_mora), left + 280, y + 50, 110);
-  if (Number(recibo.valor_desconto) > 0) {
-    field("Desconto", `- ${fmtMoney(recibo.valor_desconto)}`, left + 395, y + 50, 110);
+  field("Capital", fmtMoney(recibo.valor_capital), left + 258, y + 26, 84);
+  field("Juros", fmtMoney(recibo.valor_juros), left + 345, y + 26, 84);
+  field("Juros de mora", fmtMoney(recibo.valor_mora), left + 432, y + 26, 78);
+
+  if (creditoClienteRecibo > 0) {
+    field("Crédito a favor", fmtMoney(creditoClienteRecibo), left + 258, y + 50, 84, true);
+    field("Referência", String(recibo.referencia || "—"), left + 345, y + 50, 162);
+  } else if (Number(recibo.valor_desconto) > 0) {
+    field("Desconto", `- ${fmtMoney(recibo.valor_desconto)}`, left + 258, y + 50, 84);
+    field("Referência", String(recibo.referencia || "—"), left + 345, y + 50, 162);
   } else {
-    field("Referência", String(recibo.referencia || "—"), left + 395, y + 50, 110);
+    field("Referência", String(recibo.referencia || "—"), left + 258, y + 50, 248);
   }
+
   const metodoDesc = String(recibo.metodo_pagamento_desc || recibo.metodo_pagamento || "—");
-  field("Método de pagamento", metodoDesc, left + 12, y + 74, 265);
-  doc.fillColor(COLORS.orange).font("Helvetica").fontSize(7).text("Saldo devedor após este pagamento", left + 285, y + 74, {
-    width: 200,
+  field("Método de pagamento", metodoDesc, left + 12, y + 74, 240);
+  doc.fillColor(COLORS.orange).font("Helvetica").fontSize(7).text("Saldo devedor após este pagamento", left + 258, y + 74, {
+    width: 248,
   });
   doc.fillColor(Number(recibo.saldo_restante) > 0 ? COLORS.orange : COLORS.primaryDark)
     .font("Helvetica-Bold")
     .fontSize(11)
-    .text(fmtMoney(recibo.saldo_restante), left + 285, y + 84, {
-      width: 200,
+    .text(fmtMoney(recibo.saldo_restante), left + 258, y + 84, {
+      width: 248,
     });
-  y += 114;
+  y += 112;
+
+  // ── Discriminação dos valores abatidos neste pagamento ──
+  const itensDiscriminados = alocacaoDetalhe?.itens || [];
+  const totalPrestacoes = prestacoesPendentes.length;
+  const compacto = totalPrestacoes + itensDiscriminados.length > 18;
+  const LINE = compacto ? 11 : 13.5; // altura de linha das tabelas
+  const fonteTabela = compacto ? 7.2 : 7.8;
+
+  if (itensDiscriminados.length > 0 || creditoClienteRecibo > 0) {
+    doc.fillColor(COLORS.primaryDark).font("Helvetica-Bold").fontSize(8.5).text(
+      itensDiscriminados.length > 1
+        ? `DISCRIMINAÇÃO DOS VALORES ABATIDOS (${itensDiscriminados.length} prestações abrangidas)`
+        : "DISCRIMINAÇÃO DO VALOR ABATIDO",
+      left,
+      y,
+      { width: pageWidth }
+    );
+    y += 13;
+
+    const dColX = [left + 5, left + 74, left + 132, left + 196, left + 260, left + 318, left + 392, left + 462];
+    const dColW = [67, 56, 62, 62, 56, 72, 66, 49];
+
+    const drawDiscrimHeader = () => {
+      doc.roundedRect(left, y, pageWidth, 15, 4).fill(COLORS.primaryDark);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7);
+      doc.text("Prestação", dColX[0], y + 4.5, { width: dColW[0], lineBreak: false });
+      doc.text("Vencimento", dColX[1], y + 4.5, { width: dColW[1], lineBreak: false });
+      doc.text("Capital", dColX[2], y + 4.5, { width: dColW[2], align: "right", lineBreak: false });
+      doc.text("Juros", dColX[3], y + 4.5, { width: dColW[3], align: "right", lineBreak: false });
+      doc.text("Mora", dColX[4], y + 4.5, { width: dColW[4], align: "right", lineBreak: false });
+      doc.text("Abatido (MZN)", dColX[5], y + 4.5, { width: dColW[5], align: "right", lineBreak: false });
+      doc.text("Saldo Após", dColX[6], y + 4.5, { width: dColW[6], align: "right", lineBreak: false });
+      doc.text("Estado", dColX[7], y + 4.5, { width: dColW[7], align: "center", lineBreak: false });
+      y += 15;
+    };
+
+    drawDiscrimHeader();
+
+    itensDiscriminados.forEach((it, idx) => {
+      if (y + LINE > contentBottom - 20 && doc.bufferedPageRange().count === 1) {
+        newPage(true);
+        y = 72;
+        drawDiscrimHeader();
+      }
+      if (idx % 2 === 1) doc.rect(left, y, pageWidth, LINE).fill(COLORS.zebra);
+      const labelOrdem =
+        itensDiscriminados.length > 1
+          ? `${it.ordem} ${it.tipo === "ABATIMENTO_SEGUINTE" ? "(Seg.)" : "(Act.)"}`
+          : it.ordem;
+      doc.fillColor(COLORS.dark).font("Helvetica-Bold").fontSize(fonteTabela);
+      doc.text(labelOrdem, dColX[0], y + 2.8, { width: dColW[0], lineBreak: false });
+      doc.font("Helvetica");
+      doc.text(it.vencimento ? fmtDate(it.vencimento) : "—", dColX[1], y + 2.8, { width: dColW[1], lineBreak: false });
+      doc.text(fmtNumber(it.capital), dColX[2], y + 2.8, { width: dColW[2], align: "right", lineBreak: false });
+      doc.text(fmtNumber(it.juros), dColX[3], y + 2.8, { width: dColW[3], align: "right", lineBreak: false });
+      doc.text(fmtNumber(it.mora), dColX[4], y + 2.8, { width: dColW[4], align: "right", lineBreak: false });
+      doc.fillColor(COLORS.primaryDark).font("Helvetica-Bold")
+        .text(fmtNumber(it.valor_abatido), dColX[5], y + 2.8, { width: dColW[5], align: "right", lineBreak: false });
+      doc.fillColor(COLORS.dark).font("Helvetica")
+        .text(fmtNumber(it.saldo_apos), dColX[6], y + 2.8, { width: dColW[6], align: "right", lineBreak: false });
+
+      const liq = it.estado_apos === "LIQUIDADA";
+      const estLabel = liq ? "Liquidada" : "Parcial";
+      const estW = doc.font("Helvetica-Bold").fontSize(6.5).widthOfString(estLabel) + 10;
+      const estX = dColX[7] + (dColW[7] - estW) / 2;
+      doc.roundedRect(estX, y + 2.2, estW, 9, 4.5).fill(liq ? "#dcfce7" : "#fef3c7");
+      doc.fillColor(liq ? COLORS.primary : COLORS.amber).text(estLabel, estX, y + 4.1, {
+        width: estW,
+        align: "center",
+        lineBreak: false,
+      });
+      y += LINE;
+    });
+
+    if (creditoClienteRecibo > 0) {
+      doc.rect(left, y, pageWidth, LINE).fill("#eff6ff");
+      doc.fillColor("#1e40af").font("Helvetica-Bold").fontSize(fonteTabela)
+        .text("Crédito a favor do mutuário (excedente disponível)", dColX[0], y + 2.8, { width: 310, lineBreak: false });
+      doc.text(fmtNumber(creditoClienteRecibo), dColX[5], y + 2.8, { width: dColW[5], align: "right", lineBreak: false });
+      y += LINE;
+    }
+
+    doc.roundedRect(left, y + 1, pageWidth, 14, 3).fill(COLORS.light);
+    doc.fillColor(COLORS.grey).font("Helvetica").fontSize(7)
+      .text("Soma discriminada correspondente ao valor recebido", left + 8, y + 4.5, { width: 260, lineBreak: false });
+    doc.fillColor(COLORS.primaryDark).font("Helvetica-Bold").fontSize(8)
+      .text(`Total recebido: ${fmtMoney(recibo.valor_pago)}`, left + 270, y + 4, {
+        width: pageWidth - 278,
+        align: "right",
+        lineBreak: false,
+      });
+    y += 22;
+  }
 
   // ── Extrato do crédito — prestações pendentes ──
-  // PAGINAÇÃO INTELIGENTE — MÁXIMO 2 PÁGINAS:
-  //   · ≤6 prestações → tudo na página 1 (com fecho);
-  //   · 7..24 → página 1 com início do extrato, página 2 com o resto + fecho;
-  //   · >24 (ex.: 36x) → modo COMPACTO (fonte 7.5, linhas de 11pt) para caber
-  //     sempre em 2 páginas. Nunca há 3ª página nem página órfã de assinaturas.
-  const totalPrestacoes = prestacoesPendentes.length;
-  const compacto = totalPrestacoes > 24;
-  const LINE = compacto ? 11 : 14; // altura de linha da tabela
-  const fonteTabela = compacto ? 7.5 : 8;
+  // Se a discriminação deixou pouco espaço na página 1, avança para a página 2 antes do cabeçalho
+  if (y + 42 > contentBottom && doc.bufferedPageRange().count === 1) {
+    newPage(true);
+    y = 72;
+  }
 
   doc.fillColor(COLORS.primary).font("Helvetica-Bold").fontSize(9).text(
     totalPrestacoes > 0

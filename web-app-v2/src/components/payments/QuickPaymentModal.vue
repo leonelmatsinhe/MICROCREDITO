@@ -299,9 +299,20 @@
               dense
               label="Montante a Pagar (MZN) *"
               prefix="MZN"
-              class="q-mb-md"
+              class="q-mb-sm"
               :rules="[val => Number(val) > 0 || 'O valor deve ser superior a zero']"
             />
+
+            <q-banner
+              v-if="Number(form.amount) > totalInstallmentDue + 0.005"
+              dense
+              rounded
+              class="bg-green-1 text-green-10 q-mb-md"
+              style="border: 1px solid #86efac; font-size: 11px"
+            >
+              <template v-slot:avatar><q-icon name="account_tree" color="positive" size="18px" /></template>
+              Excesso de <strong>{{ money(Number(form.amount) - totalInstallmentDue) }}</strong> será abatido automaticamente na(s) prestação(ões) seguinte(s). O recibo sairá com o valor total de <strong>{{ money(form.amount) }}</strong>.
+            </q-banner>
 
             <!-- 3. CANAL E MÉTODO DE PAGAMENTO -->
             <div class="section-badge q-mb-xs">3. Canal de Pagamento</div>
@@ -686,25 +697,32 @@ const calculatedMora = computed(() => {
   return Number(inst.penaltyAmount || inst.latePaymentInterest || 0)
 })
 
+const installmentRemaining = (inst) => {
+  if (!inst) return 0
+  return Math.max(0, Math.round(((Number(inst.installment || 0) - Number(inst.paidAmount || 0))) * 100) / 100)
+}
+
 const totalInstallmentDue = computed(() => {
   const inst = selectedInstallmentData.value
   if (!inst) return 0
-  return Number(inst.installment || 0) + calculatedMora.value
+  return Math.round((installmentRemaining(inst) + calculatedMora.value) * 100) / 100
 })
 
 const totalRemainingDebt = computed(() => {
-  return pendingInstallments.value.reduce((acc, inst) => {
-    return acc + Number(inst.installment || 0) + Number(inst.penaltyAmount || inst.latePaymentInterest || 0)
-  }, 0)
+  return Math.round(pendingInstallments.value.reduce((acc, inst) => {
+    return acc + installmentRemaining(inst) + Number(inst.penaltyAmount || inst.latePaymentInterest || 0)
+  }, 0) * 100) / 100
 })
 
 const installmentOptions = computed(() => {
   return pendingInstallments.value.map(i => {
     const isOverdue = Number(i.delayDays) > 0 || Number(i.status) === -1
+    const rem = installmentRemaining(i)
+    const cleanOrd = String(i.installmentOrder || '').replace(/[ºª]/g, '').trim()
     return {
-      label: `${i.installmentOrder}ª Prestação — ${formatMoney(Number(i.installment) + Number(i.penaltyAmount || 0))}`,
+      label: `${cleanOrd}ª Prestação — ${formatMoney(rem + Number(i.penaltyAmount || 0))}`,
       value: i.id,
-      amount: Number(i.installment || 0),
+      amount: rem,
       lateInterest: Number(i.penaltyAmount || 0),
       dueDate: formatDateShort(i.dueDate),
       isOverdue,
@@ -790,6 +808,7 @@ async function submitDirectPayment() {
       paymentMethod: form.value.paymentMethod,
       bank_account_id: form.value.bankAccountId,
       paymentDate: new Date().toISOString().slice(0, 10),
+      acceptOverpay: Number(form.value.amount) > totalInstallmentDue.value + 0.005,
       description: `Reembolso prestação #${selectedInstallment.value} - Conta ${selectedCustomer.value.accountNumber}`
     }
 
