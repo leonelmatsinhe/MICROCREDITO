@@ -166,6 +166,186 @@
           </div>
         </div>
 
+        <!-- ── SIMULADOR DEMONSTRATIVO DE CRÉDITO (30% a.m. · 1 a 18 meses · Sistema Francês) ── -->
+        <section class="maintenance-simulator-card q-pa-lg rounded-borders q-mb-xl full-width text-left">
+          <div class="row items-center justify-between q-mb-md q-col-gutter-sm">
+            <div class="col-12 col-sm-auto">
+              <div class="row items-center q-gutter-xs">
+                <q-icon name="calculate" size="22px" color="amber-4" />
+                <span class="text-subtitle1 text-weight-bold text-white">Simulador de Crédito</span>
+              </div>
+              <div class="text-caption text-grey-4">
+                Simule o valor das prestações pelo mesmo cálculo da concessão de crédito (Sistema Francês).
+              </div>
+            </div>
+            <div class="col-12 col-sm-auto row q-gutter-xs">
+              <q-badge color="amber-9" text-color="white" class="q-px-sm q-py-xs text-weight-bold">
+                Taxa: 30% a.m.
+              </q-badge>
+              <q-badge outline color="amber-4" class="q-px-sm q-py-xs">
+                1 a 18 meses
+              </q-badge>
+            </div>
+          </div>
+
+          <div class="row q-col-gutter-lg items-start">
+            <!-- Coluna 1: Controles (Montante e Prazo) -->
+            <div class="col-12 col-md-6 column q-gutter-md">
+              <!-- Montante pretendido -->
+              <div>
+                <div class="row items-center justify-between q-mb-xs">
+                  <label class="text-caption text-grey-3 text-weight-medium">Montante Pretendido (MZN)</label>
+                  <span class="text-subtitle2 text-amber-4 text-weight-bold">{{ formatMoney(maintSimAmount) }}</span>
+                </div>
+                <q-input
+                  v-model.number="maintSimAmount"
+                  type="number"
+                  min="500"
+                  step="500"
+                  dense
+                  outlined
+                  dark
+                  color="amber-4"
+                  prefix="MZN"
+                  input-class="text-white text-weight-bold"
+                  placeholder="Ex: 5000"
+                />
+                <q-slider
+                  v-model="maintSimAmount"
+                  :min="1000"
+                  :max="200000"
+                  :step="500"
+                  color="amber-5"
+                  track-color="blue-grey-8"
+                  class="q-mt-sm"
+                />
+                <div class="row justify-between text-caption text-grey-5" style="font-size: 11px">
+                  <span>1 000 MZN</span>
+                  <span>200 000 MZN</span>
+                </div>
+              </div>
+
+              <!-- Prazo em meses (1 a 18) -->
+              <div>
+                <div class="row items-center justify-between q-mb-xs">
+                  <label class="text-caption text-grey-3 text-weight-medium">Prazo de Pagamento</label>
+                  <span class="text-subtitle2 text-amber-4 text-weight-bold">
+                    {{ maintSimMonths }} {{ maintSimMonths === 1 ? 'mês' : 'meses' }}
+                  </span>
+                </div>
+                <q-slider
+                  v-model="maintSimMonths"
+                  :min="1"
+                  :max="18"
+                  :step="1"
+                  markers
+                  snap
+                  color="amber-5"
+                  track-color="blue-grey-8"
+                />
+                <div class="row justify-between text-caption text-grey-5 q-mb-xs" style="font-size: 11px">
+                  <span>1 mês</span>
+                  <span>18 meses</span>
+                </div>
+                <div class="row q-gutter-xs q-mt-xs">
+                  <q-btn
+                    v-for="m in [1, 2, 3, 6, 12, 18]"
+                    :key="m"
+                    dense
+                    no-caps
+                    size="sm"
+                    :unelevated="maintSimMonths === m"
+                    :outline="maintSimMonths !== m"
+                    :color="maintSimMonths === m ? 'amber-8' : 'grey-5'"
+                    :text-color="maintSimMonths === m ? 'white' : 'grey-3'"
+                    :label="`${m}x`"
+                    class="q-px-sm"
+                    @click="maintSimMonths = m"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- Coluna 2: Resumo Financeiro da Simulação -->
+            <div class="col-12 col-md-6">
+              <div class="maint-sim-summary q-pa-md rounded-borders">
+                <div class="text-caption text-uppercase text-grey-4 text-weight-bold q-mb-xs">
+                  Prestação Mensal Estimada
+                </div>
+                <div class="maint-sim-installment text-amber-4 text-weight-bolder q-mb-md">
+                  {{ formatMoney(maintSimResult.installment) }}
+                  <span class="text-caption text-grey-4 text-weight-regular">/ mês</span>
+                </div>
+
+                <q-separator dark class="q-mb-md" />
+
+                <div class="row q-col-gutter-sm text-caption">
+                  <div class="col-6">
+                    <div class="text-grey-4">Capital</div>
+                    <div class="text-white text-weight-bold text-body2">{{ formatMoney(maintSimResult.capital) }}</div>
+                  </div>
+                  <div class="col-6">
+                    <div class="text-grey-4">Taxa / Sistema</div>
+                    <div class="text-white text-weight-bold text-body2">30% a.m. · Francês</div>
+                  </div>
+                  <div class="col-6 q-mt-xs">
+                    <div class="text-grey-4">Juros Totais</div>
+                    <div class="text-orange-4 text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalInterest) }}</div>
+                  </div>
+                  <div class="col-6 q-mt-xs">
+                    <div class="text-grey-4">Total a Pagar ({{ maintSimMonths }}x)</div>
+                    <div class="text-green-4 text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalToPay) }}</div>
+                  </div>
+                </div>
+
+                <q-btn
+                  flat
+                  dense
+                  no-caps
+                  color="amber-4"
+                  :icon="showMaintSimPlan ? 'expand_less' : 'table_rows'"
+                  :label="showMaintSimPlan ? 'Ocultar Plano de Amortização' : `Ver Plano de Amortização (${maintSimMonths} ${maintSimMonths === 1 ? 'prestação' : 'prestações'})`"
+                  class="full-width q-mt-md maint-sim-plan-toggle"
+                  @click="showMaintSimPlan = !showMaintSimPlan"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Tabela Demonstrativa do Plano de Amortização -->
+          <q-slide-transition>
+            <div v-if="showMaintSimPlan && maintSimResult.plan.length > 0" class="q-mt-md">
+              <div class="maint-sim-table-wrap rounded-borders">
+                <q-markup-table dense flat dark separator="horizontal" class="maint-sim-table">
+                  <thead>
+                    <tr>
+                      <th class="text-left">Prestação</th>
+                      <th class="text-right">Capital (MZN)</th>
+                      <th class="text-right">Juros (MZN)</th>
+                      <th class="text-right">Prestação (MZN)</th>
+                      <th class="text-right">Saldo Devedor</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in maintSimResult.plan" :key="row.installmentOrder">
+                      <td class="text-left text-weight-bold text-amber-3">{{ row.installmentOrder }}</td>
+                      <td class="text-right">{{ formatMoney(row.amortization) }}</td>
+                      <td class="text-right text-orange-3">{{ formatMoney(row.rateAmount) }}</td>
+                      <td class="text-right text-weight-bold text-white">{{ formatMoney(row.installment) }}</td>
+                      <td class="text-right text-grey-4">{{ formatMoney(row.remainingBalance) }}</td>
+                    </tr>
+                  </tbody>
+                </q-markup-table>
+              </div>
+            </div>
+          </q-slide-transition>
+
+          <div class="text-caption text-grey-5 q-mt-md row items-center q-gutter-xs" style="font-size: 11px">
+            <q-icon name="info_outline" size="14px" color="grey-5" />
+            <span>Simulação meramente demonstrativa (Sistema Francês · 30% a.m.). Nenhum dado é guardado ou submetido.</span>
+          </div>
+        </section>
+
         <!-- Acesso ao Sistema (apenas para utilizadores com conta / colaboradores) -->
         <div class="maintenance-cards-grid row justify-center q-mb-xl full-width" style="max-width: 480px;">
           <!-- Card Acesso ao Sistema -->
@@ -1214,9 +1394,65 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useQuasar } from 'quasar'
 import { useAuthStore } from '@/stores/auth'
+import { calculateInstallment } from '@/utils/amortization'
 import axios from 'axios'
 
 const authStore = useAuthStore()
+
+// SIMULADOR DEMONSTRATIVO DA TELA DE MANUTENÇÃO (sem persistência · 30% a.m. · 1 a 18 meses · Sistema Francês)
+const MAINT_SIM_RATE = 0.30
+const maintSimAmount = ref(10000)
+const maintSimMonths = ref(3)
+const showMaintSimPlan = ref(false)
+
+const round2Sim = (v) => {
+  const r = Math.round((Number(v) + Number.EPSILON) * 100) / 100
+  return Object.is(r, -0) ? 0 : r
+}
+
+const maintSimResult = computed(() => {
+  const capital = Math.max(0, Number(maintSimAmount.value) || 0)
+  const months = Math.min(18, Math.max(1, Math.trunc(Number(maintSimMonths.value) || 1)))
+  if (capital <= 0) {
+    return { capital: 0, installment: 0, totalToPay: 0, totalInterest: 0, plan: [] }
+  }
+  const installmentTeorica = calculateInstallment(capital, MAINT_SIM_RATE, months)
+  const installment = round2Sim(installmentTeorica)
+
+  // Mesma regra de arredondamento ao cêntimo da concessão (src/utils/loanAmortization.ts)
+  let saldoTeorico = capital
+  const amortTeorica = []
+  const saldosTeoricos = []
+  for (let i = 0; i < months; i++) {
+    const jurosTeoricos = saldoTeorico * MAINT_SIM_RATE
+    const amort = installmentTeorica - jurosTeoricos
+    amortTeorica.push(amort)
+    saldoTeorico -= amort
+    saldosTeoricos.push(saldoTeorico)
+  }
+
+  const amortizacoes = amortTeorica.map(round2Sim)
+  const somaAmort = round2Sim(amortizacoes.reduce((s, a) => s + a, 0))
+  const diffCapital = round2Sim(capital - somaAmort)
+  if (diffCapital !== 0 && amortizacoes.length > 0) {
+    amortizacoes[amortizacoes.length - 1] = round2Sim(amortizacoes[amortizacoes.length - 1] + diffCapital)
+  }
+
+  const plan = amortizacoes.map((amortization, idx) => {
+    const isLast = idx === months - 1
+    return {
+      installmentOrder: `${idx + 1}ª`,
+      amortization,
+      rateAmount: round2Sim(installment - amortization),
+      installment,
+      remainingBalance: isLast ? 0 : Math.max(0, round2Sim(saldosTeoricos[idx]))
+    }
+  })
+
+  const totalToPay = round2Sim(installment * months)
+  const totalInterest = round2Sim(Math.max(0, totalToPay - capital))
+  return { capital, installment, totalToPay, totalInterest, plan }
+})
 
 // ESTADO DE DISPONIBILIDADE E MODO DE MANUTENÇÃO PROGRAMADA
 const isMaintenanceMode = ref(false)
@@ -1762,6 +1998,48 @@ onUnmounted(() => {
 .maintenance-card:hover {
   transform: translateY(-2px);
   border-color: rgba(245, 158, 11, 0.4);
+}
+.maintenance-simulator-card {
+  max-width: 880px;
+  background: rgba(15, 39, 71, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+}
+.maint-sim-summary {
+  background: rgba(11, 31, 58, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.maint-sim-installment {
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.15;
+}
+.maint-sim-plan-toggle {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px dashed rgba(245, 158, 11, 0.35);
+  border-radius: 8px;
+}
+.maint-sim-table-wrap {
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.maint-sim-table {
+  background: rgba(11, 31, 58, 0.92);
+  :deep(thead th) {
+    background: rgba(20, 50, 90, 0.95);
+    color: #cbd5e1;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+  :deep(tbody td) {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 /* ── PALETA INSTITUCIONAL CLACK MICROCRÉDITO ── */

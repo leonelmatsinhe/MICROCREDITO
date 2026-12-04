@@ -1,0 +1,1 @@
+import{ao as s,cq as u}from"./index-B5PDPe9x.js";function c(t,r,a){const e=s(t,a==null?void 0:a.in);return isNaN(r)?u(t,NaN):(e.setDate(e.getDate()+r),e)}function D(t,r,a){return c(t,-6,a)}export{D as s};
