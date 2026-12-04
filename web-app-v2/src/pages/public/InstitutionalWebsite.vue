@@ -45,31 +45,47 @@
     <!-- ══════════════════════════════════════════════════════════════ -->
     <!-- TELA DEDICADA DE INDISPONIBILIDADE / MANUTENÇÃO PROGRAMADA     -->
     <!-- ══════════════════════════════════════════════════════════════ -->
-    <div v-if="isMaintenanceMode && !previewFullSite" class="maintenance-screen">
+    <div
+      v-if="isMaintenanceMode && !previewFullSite"
+      class="maintenance-screen"
+      :class="maintTheme === 'light' ? 'maint-theme-light' : 'maint-theme-dark'"
+    >
       <!-- Header da Tela de Manutenção -->
       <header class="maintenance-header">
-        <div class="container row items-center justify-between q-py-md q-px-md">
-          <div class="brand-link row items-center no-wrap">
-            <div class="brand-logo-badge">
-              <q-icon name="account_balance" size="26px" color="white" />
+        <div class="maint-header-inner row items-center justify-between no-wrap q-py-sm q-px-md">
+          <div class="brand-link row items-center no-wrap" style="min-width: 0">
+            <div class="brand-logo-badge maint-brand-badge">
+              <q-icon name="account_balance" size="22px" color="white" />
             </div>
-            <div class="brand-info q-ml-sm">
-              <span class="brand-title text-white">Clack Microcrédito</span>
-              <span class="brand-subtitle text-grey-4">Entidade Individual • Moçambique</span>
+            <div class="brand-info q-ml-sm" style="min-width: 0">
+              <span class="brand-title maint-text-primary ellipsis">Clack Microcrédito</span>
+              <span class="brand-subtitle maint-text-muted ellipsis">Entidade Individual • Moçambique</span>
             </div>
           </div>
 
-          <div class="row items-center q-gutter-sm">
+          <div class="row items-center no-wrap q-gutter-xs">
+            <q-btn
+              flat
+              round
+              dense
+              :icon="maintTheme === 'dark' ? 'light_mode' : 'dark_mode'"
+              :color="maintTheme === 'dark' ? 'amber-4' : 'blue-grey-9'"
+              class="maint-theme-toggle"
+              @click="toggleMaintTheme"
+              :aria-label="maintTheme === 'dark' ? 'Mudar para Modo Claro' : 'Mudar para Modo Escuro'"
+            >
+              <q-tooltip>{{ maintTheme === 'dark' ? 'Modo Claro' : 'Modo Escuro' }}</q-tooltip>
+            </q-btn>
             <q-btn
               outline
-              color="amber-5"
-              text-color="white"
+              :color="maintTheme === 'dark' ? 'amber-5' : 'primary'"
+              :text-color="maintTheme === 'dark' ? 'white' : 'primary'"
               no-caps
               dense
-              class="q-px-md system-login-btn"
+              class="q-px-sm q-px-sm-md system-login-btn maint-login-btn"
               :href="systemUrl"
               icon="lock"
-              label="Aceder ao Sistema"
+              label="Aceder"
             />
           </div>
         </div>
@@ -78,7 +94,7 @@
       <!-- Banner Informativo para Administrador logado -->
       <div
         v-if="authStore.isAdmin"
-        class="admin-notice-bar bg-amber-10 text-dark q-py-xs q-px-md row items-center justify-between"
+        class="admin-notice-bar bg-amber-10 text-dark q-py-xs q-px-md row items-center justify-between q-gutter-xs"
       >
         <div class="row items-center q-gutter-xs text-caption text-weight-medium">
           <q-icon name="admin_panel_settings" size="18px" />
@@ -110,37 +126,37 @@
       </div>
 
       <!-- Corpo da Tela de Manutenção -->
-      <main class="maintenance-body container q-px-md q-py-xl column items-center text-center">
+      <main class="maintenance-body q-px-md q-py-lg q-py-md-xl column no-wrap items-center text-center">
         <!-- Ícone Animado / Badge de Estado -->
         <div class="maintenance-icon-wrapper q-mb-md">
           <div class="maintenance-icon-glow"></div>
-          <q-icon name="engineering" size="64px" color="amber-5" />
+          <q-icon name="engineering" size="54px" :color="maintTheme === 'dark' ? 'amber-5' : 'amber-8'" />
         </div>
 
-        <div class="maintenance-badge q-mb-md row items-center q-gutter-xs">
-          <q-icon name="build_circle" size="16px" color="amber-4" />
-          <span class="text-caption text-weight-bold text-uppercase text-amber-3">
-            Manutenção & Atualização Programada
+        <div class="maintenance-badge q-mb-md row items-center justify-center q-gutter-xs">
+          <q-icon name="build_circle" size="15px" :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'" />
+          <span class="text-caption text-weight-bold text-uppercase maint-accent-text">
+            Manutenção &amp; Atualização Programada
           </span>
         </div>
 
         <!-- Título Principal -->
-        <h1 class="maintenance-title text-white q-mt-none q-mb-md">
+        <h1 class="maintenance-title maint-text-primary q-mt-none q-mb-sm">
           {{ maintenanceConfig.title || 'Website Temporariamente Indisponível' }}
         </h1>
 
         <!-- Mensagem de Manutenção -->
-        <p class="maintenance-desc text-grey-3 q-mx-auto q-mb-xl">
+        <p class="maintenance-desc maint-text-secondary q-mx-auto q-mb-lg">
           {{ maintenanceConfig.message || 'Estamos a realizar melhorias na nossa plataforma online para melhor lhe servir. Estaremos de volta em breve.' }}
         </p>
 
         <!-- Contador Decrescente em Tempo Real -->
-        <div v-if="hasCountdown" class="countdown-card q-pa-lg rounded-borders q-mb-xl">
-          <div class="text-caption text-uppercase text-amber-4 text-weight-bold q-mb-md row items-center justify-center q-gutter-xs">
+        <div v-if="hasCountdown" class="countdown-card q-pa-md q-pa-sm-lg rounded-borders q-mb-lg">
+          <div class="text-caption text-uppercase maint-accent-text text-weight-bold q-mb-sm row items-center justify-center q-gutter-xs">
             <q-icon name="schedule" size="16px" />
             <span>Previsão de Retorno Online</span>
           </div>
-          <div class="countdown-timer row justify-center items-center q-gutter-sm q-gutter-sm-md">
+          <div class="countdown-timer">
             <div class="countdown-box">
               <span class="countdown-val">{{ countdown.days }}</span>
               <span class="countdown-lbl">Dias</span>
@@ -161,20 +177,20 @@
               <span class="countdown-lbl">Segundos</span>
             </div>
           </div>
-          <div v-if="maintenanceReturnText" class="text-caption text-grey-4 q-mt-md">
+          <div v-if="maintenanceReturnText" class="text-caption maint-text-muted q-mt-md">
             {{ maintenanceReturnText }}
           </div>
         </div>
 
         <!-- ── SIMULADOR DEMONSTRATIVO DE CRÉDITO (30% a.m. · 1 a 18 meses · Sistema Francês) ── -->
-        <section class="maintenance-simulator-card q-pa-lg rounded-borders q-mb-xl full-width text-left">
+        <section class="maintenance-simulator-card q-pa-md q-pa-sm-lg rounded-borders q-mb-lg full-width text-left">
           <div class="row items-center justify-between q-mb-md q-col-gutter-sm">
-            <div class="col-12 col-sm-auto">
+            <div class="col-12 col-sm">
               <div class="row items-center q-gutter-xs">
-                <q-icon name="calculate" size="22px" color="amber-4" />
-                <span class="text-subtitle1 text-weight-bold text-white">Simulador de Crédito</span>
+                <q-icon name="calculate" size="22px" :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'" />
+                <span class="text-subtitle1 text-weight-bold maint-text-primary">Simulador de Crédito</span>
               </div>
-              <div class="text-caption text-grey-4">
+              <div class="text-caption maint-text-muted">
                 Simule o valor das prestações pelo mesmo cálculo da concessão de crédito (Sistema Francês).
               </div>
             </div>
@@ -182,20 +198,24 @@
               <q-badge color="amber-9" text-color="white" class="q-px-sm q-py-xs text-weight-bold">
                 Taxa: 30% a.m.
               </q-badge>
-              <q-badge outline color="amber-4" class="q-px-sm q-py-xs">
+              <q-badge
+                outline
+                :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'"
+                class="q-px-sm q-py-xs"
+              >
                 1 a 18 meses
               </q-badge>
             </div>
           </div>
 
-          <div class="row q-col-gutter-lg items-start">
+          <div class="row q-col-gutter-md q-col-gutter-md-lg items-start">
             <!-- Coluna 1: Controles (Montante e Prazo) -->
             <div class="col-12 col-md-6 column q-gutter-md">
               <!-- Montante pretendido -->
               <div>
                 <div class="row items-center justify-between q-mb-xs">
-                  <label class="text-caption text-grey-3 text-weight-medium">Montante Pretendido (MZN)</label>
-                  <span class="text-subtitle2 text-amber-4 text-weight-bold">{{ formatMoney(maintSimAmount) }}</span>
+                  <label class="text-caption maint-text-secondary text-weight-medium">Montante Pretendido (MZN)</label>
+                  <span class="text-subtitle2 maint-accent-text text-weight-bold">{{ formatMoney(maintSimAmount) }}</span>
                 </div>
                 <q-input
                   v-model.number="maintSimAmount"
@@ -204,10 +224,11 @@
                   step="500"
                   dense
                   outlined
-                  dark
-                  color="amber-4"
+                  :dark="maintTheme === 'dark'"
+                  :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'"
                   prefix="MZN"
-                  input-class="text-white text-weight-bold"
+                  class="maint-sim-input"
+                  :input-class="maintTheme === 'dark' ? 'text-white text-weight-bold' : 'text-dark text-weight-bold'"
                   placeholder="Ex: 5000"
                 />
                 <q-slider
@@ -215,11 +236,11 @@
                   :min="1000"
                   :max="200000"
                   :step="500"
-                  color="amber-5"
-                  track-color="blue-grey-8"
+                  :color="maintTheme === 'dark' ? 'amber-5' : 'amber-8'"
+                  :track-color="maintTheme === 'dark' ? 'blue-grey-8' : 'grey-4'"
                   class="q-mt-sm"
                 />
-                <div class="row justify-between text-caption text-grey-5" style="font-size: 11px">
+                <div class="row justify-between text-caption maint-text-muted" style="font-size: 11px">
                   <span>1 000 MZN</span>
                   <span>200 000 MZN</span>
                 </div>
@@ -228,8 +249,8 @@
               <!-- Prazo em meses (1 a 18) -->
               <div>
                 <div class="row items-center justify-between q-mb-xs">
-                  <label class="text-caption text-grey-3 text-weight-medium">Prazo de Pagamento</label>
-                  <span class="text-subtitle2 text-amber-4 text-weight-bold">
+                  <label class="text-caption maint-text-secondary text-weight-medium">Prazo de Pagamento</label>
+                  <span class="text-subtitle2 maint-accent-text text-weight-bold">
                     {{ maintSimMonths }} {{ maintSimMonths === 1 ? 'mês' : 'meses' }}
                   </span>
                 </div>
@@ -240,10 +261,10 @@
                   :step="1"
                   markers
                   snap
-                  color="amber-5"
-                  track-color="blue-grey-8"
+                  :color="maintTheme === 'dark' ? 'amber-5' : 'amber-8'"
+                  :track-color="maintTheme === 'dark' ? 'blue-grey-8' : 'grey-4'"
                 />
-                <div class="row justify-between text-caption text-grey-5 q-mb-xs" style="font-size: 11px">
+                <div class="row justify-between text-caption maint-text-muted q-mb-xs" style="font-size: 11px">
                   <span>1 mês</span>
                   <span>18 meses</span>
                 </div>
@@ -256,8 +277,8 @@
                     size="sm"
                     :unelevated="maintSimMonths === m"
                     :outline="maintSimMonths !== m"
-                    :color="maintSimMonths === m ? 'amber-8' : 'grey-5'"
-                    :text-color="maintSimMonths === m ? 'white' : 'grey-3'"
+                    :color="maintSimMonths === m ? 'amber-8' : (maintTheme === 'dark' ? 'grey-5' : 'blue-grey-6')"
+                    :text-color="maintSimMonths === m ? 'white' : (maintTheme === 'dark' ? 'grey-3' : 'blue-grey-9')"
                     :label="`${m}x`"
                     class="q-px-sm"
                     @click="maintSimMonths = m"
@@ -269,32 +290,32 @@
             <!-- Coluna 2: Resumo Financeiro da Simulação -->
             <div class="col-12 col-md-6">
               <div class="maint-sim-summary q-pa-md rounded-borders">
-                <div class="text-caption text-uppercase text-grey-4 text-weight-bold q-mb-xs">
+                <div class="text-caption text-uppercase maint-text-muted text-weight-bold q-mb-xs">
                   Prestação Mensal Estimada
                 </div>
-                <div class="maint-sim-installment text-amber-4 text-weight-bolder q-mb-md">
+                <div class="maint-sim-installment maint-accent-text text-weight-bolder q-mb-md">
                   {{ formatMoney(maintSimResult.installment) }}
-                  <span class="text-caption text-grey-4 text-weight-regular">/ mês</span>
+                  <span class="text-caption maint-text-muted text-weight-regular">/ mês</span>
                 </div>
 
-                <q-separator dark class="q-mb-md" />
+                <q-separator :dark="maintTheme === 'dark'" class="q-mb-md" />
 
                 <div class="row q-col-gutter-sm text-caption">
                   <div class="col-6">
-                    <div class="text-grey-4">Capital</div>
-                    <div class="text-white text-weight-bold text-body2">{{ formatMoney(maintSimResult.capital) }}</div>
+                    <div class="maint-text-muted">Capital</div>
+                    <div class="maint-text-primary text-weight-bold text-body2">{{ formatMoney(maintSimResult.capital) }}</div>
                   </div>
                   <div class="col-6">
-                    <div class="text-grey-4">Taxa / Sistema</div>
-                    <div class="text-white text-weight-bold text-body2">30% a.m. · Francês</div>
+                    <div class="maint-text-muted">Taxa / Sistema</div>
+                    <div class="maint-text-primary text-weight-bold text-body2">30% a.m. · Francês</div>
                   </div>
                   <div class="col-6 q-mt-xs">
-                    <div class="text-grey-4">Juros Totais</div>
-                    <div class="text-orange-4 text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalInterest) }}</div>
+                    <div class="maint-text-muted">Juros Totais</div>
+                    <div class="maint-interest-text text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalInterest) }}</div>
                   </div>
                   <div class="col-6 q-mt-xs">
-                    <div class="text-grey-4">Total a Pagar ({{ maintSimMonths }}x)</div>
-                    <div class="text-green-4 text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalToPay) }}</div>
+                    <div class="maint-text-muted">Total a Pagar ({{ maintSimMonths }}x)</div>
+                    <div class="maint-total-text text-weight-bold text-body2">{{ formatMoney(maintSimResult.totalToPay) }}</div>
                   </div>
                 </div>
 
@@ -302,7 +323,7 @@
                   flat
                   dense
                   no-caps
-                  color="amber-4"
+                  :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'"
                   :icon="showMaintSimPlan ? 'expand_less' : 'table_rows'"
                   :label="showMaintSimPlan ? 'Ocultar Plano de Amortização' : `Ver Plano de Amortização (${maintSimMonths} ${maintSimMonths === 1 ? 'prestação' : 'prestações'})`"
                   class="full-width q-mt-md maint-sim-plan-toggle"
@@ -312,11 +333,11 @@
             </div>
           </div>
 
-          <!-- Tabela Demonstrativa do Plano de Amortização -->
+          <!-- Tabela Demonstrativa do Plano de Amortização (sem conflito de tema claro/escuro) -->
           <q-slide-transition>
             <div v-if="showMaintSimPlan && maintSimResult.plan.length > 0" class="q-mt-md">
               <div class="maint-sim-table-wrap rounded-borders">
-                <q-markup-table dense flat dark separator="horizontal" class="maint-sim-table">
+                <table class="maint-sim-native-table">
                   <thead>
                     <tr>
                       <th class="text-left">Prestação</th>
@@ -328,49 +349,52 @@
                   </thead>
                   <tbody>
                     <tr v-for="row in maintSimResult.plan" :key="row.installmentOrder">
-                      <td class="text-left text-weight-bold text-amber-3">{{ row.installmentOrder }}</td>
-                      <td class="text-right">{{ formatMoney(row.amortization) }}</td>
-                      <td class="text-right text-orange-3">{{ formatMoney(row.rateAmount) }}</td>
-                      <td class="text-right text-weight-bold text-white">{{ formatMoney(row.installment) }}</td>
-                      <td class="text-right text-grey-4">{{ formatMoney(row.remainingBalance) }}</td>
+                      <td class="text-left maint-col-order">{{ row.installmentOrder }}</td>
+                      <td class="text-right maint-col-capital">{{ formatMoney(row.amortization) }}</td>
+                      <td class="text-right maint-col-interest">{{ formatMoney(row.rateAmount) }}</td>
+                      <td class="text-right maint-col-installment">{{ formatMoney(row.installment) }}</td>
+                      <td class="text-right maint-col-balance">{{ formatMoney(row.remainingBalance) }}</td>
                     </tr>
                   </tbody>
-                </q-markup-table>
+                </table>
+              </div>
+              <div class="text-caption maint-text-muted q-mt-xs lt-sm" style="font-size: 10.5px">
+                <q-icon name="swipe" size="13px" class="q-mr-xs" />Deslize a tabela para o lado para ver todas as colunas.
               </div>
             </div>
           </q-slide-transition>
 
-          <div class="text-caption text-grey-5 q-mt-md row items-center q-gutter-xs" style="font-size: 11px">
-            <q-icon name="info_outline" size="14px" color="grey-5" />
+          <div class="text-caption maint-text-muted q-mt-md row items-start no-wrap q-gutter-xs" style="font-size: 11px">
+            <q-icon name="info_outline" size="14px" class="q-mt-xs" />
             <span>Simulação meramente demonstrativa (Sistema Francês · 30% a.m.). Nenhum dado é guardado ou submetido.</span>
           </div>
         </section>
 
         <!-- Acesso ao Sistema (apenas para utilizadores com conta / colaboradores) -->
-        <div class="maintenance-cards-grid row justify-center q-mb-xl full-width" style="max-width: 480px;">
+        <div class="maintenance-cards-grid row justify-center q-mb-lg full-width" style="max-width: 480px;">
           <!-- Card Acesso ao Sistema -->
-          <div class="col-12 maintenance-card q-pa-lg rounded-borders column items-center justify-between">
-            <div class="column items-center q-mb-md text-white">
-              <q-avatar size="52px" color="amber-9" text-color="white" icon="lock" class="q-mb-sm shadow-2" />
-              <div class="text-subtitle1 text-weight-bold">Acesso ao Sistema</div>
-              <div class="text-caption text-grey-4 text-center q-mt-xs">
+          <div class="col-12 maintenance-card q-pa-md q-pa-sm-lg rounded-borders column items-center justify-between">
+            <div class="column items-center q-mb-md">
+              <q-avatar size="48px" color="amber-9" text-color="white" icon="lock" class="q-mb-sm shadow-2" />
+              <div class="text-subtitle1 text-weight-bold maint-text-primary">Acesso ao Sistema</div>
+              <div class="text-caption maint-text-muted text-center q-mt-xs">
                 Se é colaborador ou cliente com conta ativa, aceda à plataforma normalmente.
               </div>
             </div>
             <q-btn
               outline
-              color="amber-4"
+              :color="maintTheme === 'dark' ? 'amber-4' : 'amber-9'"
               icon="login"
               label="Aceder ao Sistema (Login)"
               no-caps
-              class="full-width q-py-sm font-weight-bold"
+              class="full-width q-py-sm text-weight-bold"
               :href="systemUrl"
             />
           </div>
         </div>
 
         <!-- Rodapé Institucional sem contactos -->
-        <div class="maintenance-footer-copyright text-caption text-grey-5 q-mt-sm">
+        <div class="maintenance-footer-copyright text-caption maint-text-muted q-mt-sm">
           <span>Clack Microcrédito, EI • Todos os direitos reservados</span>
         </div>
       </main>
@@ -1400,6 +1424,18 @@ import axios from 'axios'
 const authStore = useAuthStore()
 
 // SIMULADOR DEMONSTRATIVO DA TELA DE MANUTENÇÃO (sem persistência · 30% a.m. · 1 a 18 meses · Sistema Francês)
+const maintTheme = ref(
+  (typeof window !== 'undefined' && window.localStorage.getItem('clack_maint_theme') === 'light')
+    ? 'light'
+    : 'dark'
+)
+const toggleMaintTheme = () => {
+  maintTheme.value = maintTheme.value === 'dark' ? 'light' : 'dark'
+  try {
+    window.localStorage.setItem('clack_maint_theme', maintTheme.value)
+  } catch { /* modo privado */ }
+}
+
 const MAINT_SIM_RATE = 0.30
 const maintSimAmount = ref(10000)
 const maintSimMonths = ref(3)
@@ -1898,31 +1934,129 @@ onUnmounted(() => {
 }
 .maintenance-screen {
   min-height: 100vh;
-  background: linear-gradient(135deg, #0b1f3a 0%, #0d284e 50%, #14325a 100%);
-  color: #ffffff;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  transition: background 0.25s ease, color 0.25s ease;
 }
+
+/* ── TEMA ESCURO (padrão institucional) ── */
+.maint-theme-dark {
+  --m-bg: linear-gradient(135deg, #0b1f3a 0%, #0d284e 50%, #14325a 100%);
+  --m-header-bg: rgba(11, 31, 58, 0.92);
+  --m-header-border: rgba(255, 255, 255, 0.1);
+  --m-surface: rgba(15, 39, 71, 0.84);
+  --m-surface-inner: #0b1f3a;
+  --m-surface-border: rgba(245, 158, 11, 0.32);
+  --m-card-border: rgba(255, 255, 255, 0.12);
+  --m-text-primary: #ffffff;
+  --m-text-secondary: #cbd5e1;
+  --m-text-muted: #94a3b8;
+  --m-accent: #fbbf24;
+  --m-interest: #fdba74;
+  --m-total: #4ade80;
+  --m-badge-bg: rgba(245, 158, 11, 0.15);
+  --m-badge-border: rgba(245, 158, 11, 0.35);
+  --m-box-bg: #08172b;
+  --m-box-border: rgba(255, 255, 255, 0.14);
+  --m-table-head-bg: #14325a;
+  --m-table-head-text: #f8fafc;
+  --m-table-bg: #0b1f3a;
+  --m-table-zebra: #0f2747;
+  --m-table-border: rgba(255, 255, 255, 0.09);
+  --m-table-text: #f1f5f9;
+  --m-toggle-bg: rgba(245, 158, 11, 0.12);
+  background: var(--m-bg);
+  color: var(--m-text-primary);
+}
+
+/* ── TEMA CLARO (alto contraste) ── */
+.maint-theme-light {
+  --m-bg: linear-gradient(160deg, #f8fafc 0%, #eef2f7 60%, #e2e8f0 100%);
+  --m-header-bg: rgba(255, 255, 255, 0.96);
+  --m-header-border: #cbd5e1;
+  --m-surface: #ffffff;
+  --m-surface-inner: #f8fafc;
+  --m-surface-border: #cbd5e1;
+  --m-card-border: #cbd5e1;
+  --m-text-primary: #0f172a;
+  --m-text-secondary: #334155;
+  --m-text-muted: #64748b;
+  --m-accent: #b45309;
+  --m-interest: #c2410c;
+  --m-total: #15803d;
+  --m-badge-bg: #fef3c7;
+  --m-badge-border: #f59e0b;
+  --m-box-bg: #f1f5f9;
+  --m-box-border: #cbd5e1;
+  --m-table-head-bg: #0b1f3a;
+  --m-table-head-text: #ffffff;
+  --m-table-bg: #ffffff;
+  --m-table-zebra: #f8fafc;
+  --m-table-border: #e2e8f0;
+  --m-table-text: #0f172a;
+  --m-toggle-bg: #fef3c7;
+  background: var(--m-bg);
+  color: var(--m-text-primary);
+}
+
+.maint-text-primary { color: var(--m-text-primary) !important; }
+.maint-text-secondary { color: var(--m-text-secondary) !important; }
+.maint-text-muted { color: var(--m-text-muted) !important; }
+.maint-accent-text { color: var(--m-accent) !important; }
+.maint-interest-text { color: var(--m-interest) !important; }
+.maint-total-text { color: var(--m-total) !important; }
+
 .maintenance-header {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background-color: rgba(11, 31, 58, 0.85);
+  width: 100%;
+  border-bottom: 1px solid var(--m-header-border);
+  background-color: var(--m-header-bg);
   backdrop-filter: blur(8px);
 }
+.maint-header-inner {
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+  gap: 8px;
+}
+.maint-brand-badge {
+  width: 38px !important;
+  height: 38px !important;
+  flex-shrink: 0;
+}
+.maint-theme-toggle {
+  flex-shrink: 0;
+}
+.maint-login-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .maintenance-body {
   flex: 1;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  box-sizing: border-box;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
 }
 .maintenance-icon-wrapper {
   position: relative;
-  width: 90px;
-  height: 90px;
+  width: 78px;
+  height: 78px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.3);
+  background: var(--m-badge-bg);
+  border: 1px solid var(--m-badge-border);
 }
 .maintenance-icon-glow {
   position: absolute;
@@ -1937,108 +2071,187 @@ onUnmounted(() => {
 }
 .maintenance-badge {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 6px 14px;
   border-radius: 20px;
-  background: rgba(245, 158, 11, 0.15);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: var(--m-badge-bg);
+  border: 1px solid var(--m-badge-border);
 }
 .maintenance-title {
-  font-size: clamp(26px, 4vw, 42px);
+  font-size: clamp(22px, 5vw, 40px);
   font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.02em;
-  max-width: 780px;
+  max-width: 100%;
+  word-break: break-word;
 }
 .maintenance-desc {
-  font-size: clamp(15px, 2vw, 18px);
-  line-height: 1.6;
+  font-size: clamp(14px, 2.2vw, 17px);
+  line-height: 1.55;
   max-width: 650px;
+  width: 100%;
 }
 .countdown-card {
-  background: rgba(20, 50, 90, 0.6);
-  border: 1px solid rgba(245, 158, 11, 0.3);
+  background: var(--m-surface);
+  border: 1px solid var(--m-surface-border);
   backdrop-filter: blur(10px);
-  max-width: 580px;
+  max-width: 560px;
+  width: 100%;
+  box-sizing: border-box;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+}
+.countdown-timer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   width: 100%;
 }
 .countdown-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: #0b1f3a;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--m-box-bg);
+  border: 1px solid var(--m-box-border);
   border-radius: 8px;
-  padding: 10px 16px;
-  min-width: 68px;
+  padding: 10px 8px;
+  min-width: 0;
 }
 .countdown-val {
-  font-size: 28px;
+  font-size: clamp(20px, 5vw, 28px);
   font-weight: 800;
-  color: #fbbf24;
+  color: var(--m-accent);
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 .countdown-lbl {
   font-size: 10px;
   text-transform: uppercase;
-  color: #94a3b8;
-  letter-spacing: 0.05em;
+  color: var(--m-text-muted);
+  letter-spacing: 0.04em;
   margin-top: 4px;
 }
 .countdown-sep {
-  font-size: 24px;
+  font-size: clamp(16px, 4vw, 24px);
   font-weight: 700;
-  color: #fbbf24;
+  color: var(--m-accent);
 }
 .maintenance-card {
-  background: rgba(20, 50, 90, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--m-surface);
+  border: 1px solid var(--m-card-border);
+  box-sizing: border-box;
   transition: transform 0.2s ease, border-color 0.2s ease;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1);
 }
 .maintenance-card:hover {
   transform: translateY(-2px);
-  border-color: rgba(245, 158, 11, 0.4);
+  border-color: rgba(245, 158, 11, 0.45);
 }
 .maintenance-simulator-card {
   max-width: 880px;
-  background: rgba(15, 39, 71, 0.78);
-  border: 1px solid rgba(245, 158, 11, 0.32);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: var(--m-surface);
+  border: 1px solid var(--m-surface-border);
   backdrop-filter: blur(12px);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);
 }
 .maint-sim-summary {
-  background: rgba(11, 31, 58, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--m-surface-inner);
+  border: 1px solid var(--m-card-border);
 }
 .maint-sim-installment {
-  font-size: clamp(24px, 3vw, 32px);
+  font-size: clamp(22px, 5vw, 32px);
   line-height: 1.15;
 }
 .maint-sim-plan-toggle {
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px dashed rgba(245, 158, 11, 0.35);
+  background: var(--m-toggle-bg);
+  border: 1px dashed var(--m-badge-border);
   border-radius: 8px;
 }
 .maint-sim-table-wrap {
-  max-height: 300px;
-  overflow-y: auto;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  width: 100%;
+  max-width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--m-card-border);
+  background: var(--m-table-bg);
 }
-.maint-sim-table {
-  background: rgba(11, 31, 58, 0.92);
-  :deep(thead th) {
-    background: rgba(20, 50, 90, 0.95);
-    color: #cbd5e1;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    position: sticky;
-    top: 0;
-    z-index: 1;
+.maint-sim-native-table {
+  width: 100%;
+  min-width: 460px;
+  border-collapse: collapse;
+  background: var(--m-table-bg);
+  color: var(--m-table-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.maint-sim-native-table thead th {
+  background: var(--m-table-head-bg);
+  color: var(--m-table-head-text);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 9px 10px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--m-table-border);
+}
+.maint-sim-native-table tbody td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--m-table-border);
+  white-space: nowrap;
+}
+.maint-sim-native-table tbody tr:nth-child(even) {
+  background: var(--m-table-zebra);
+}
+.maint-col-order {
+  font-weight: 700;
+  color: var(--m-accent);
+}
+.maint-col-capital {
+  color: var(--m-table-text);
+  font-weight: 500;
+}
+.maint-col-interest {
+  color: var(--m-interest);
+  font-weight: 500;
+}
+.maint-col-installment {
+  color: var(--m-table-text);
+  font-weight: 700;
+}
+.maint-col-balance {
+  color: var(--m-text-muted);
+}
+
+@media (max-width: 599px) {
+  .maint-header-inner {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
   }
-  :deep(tbody td) {
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
+  .maintenance-body {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+  .countdown-timer {
+    gap: 4px;
+  }
+  .countdown-box {
+    padding: 8px 4px;
+  }
+  .countdown-lbl {
+    font-size: 9px;
+  }
+  .maint-brand-badge {
+    width: 34px !important;
+    height: 34px !important;
   }
 }
 
