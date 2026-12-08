@@ -727,16 +727,43 @@ const destroyLoan = async (req: Request, res: Response) => {
   const { id } = req.params;
   const transaction = await db.transaction();
   try {
-    const loan = await LoanModel.findByPk(id, { transaction });
+    const loan: any = await LoanModel.findByPk(id, { transaction });
     if (!loan) {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: "Crédito não encontrado." });
     }
 
+    const installments: any[] = await AmorizationLoanModel.findAll({
+      where: { loanId: id },
+      attributes: ["id", "paidAmount", "status"],
+      transaction,
+      raw: true,
+    });
+    const installmentIds = installments.map((installment: any) => Number(installment.id));
+    const paidInstallmentCount = installments.filter(
+      (installment: any) => Number(installment.paidAmount) > 0 || [1, -1].includes(Number(installment.status))
+    ).length;
+    if (paidInstallmentCount > 0) {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        message: `Não é possível eliminar este crédito porque existem ${paidInstallmentCount} prestação(ões) com pagamento registado.`,
+      });
+    }
+
     // Verificar se existem transações/pagamentos associados ao crédito.
     // Se existir qualquer pagamento, NÃO permitir a eliminação.
+    const paymentWhere: any =
+      installmentIds.length > 0
+        ? {
+            [Op.or]: [
+              { loanId: id },
+              { amortizationLoanId: { [Op.in]: installmentIds } },
+            ],
+          }
+        : { loanId: id };
     const transactionCount = await TranzactionModel.count({
-      where: { loanId: id },
+      where: paymentWhere,
       transaction,
     });
     if (transactionCount > 0) {
@@ -747,24 +774,53 @@ const destroyLoan = async (req: Request, res: Response) => {
       });
     }
 
-    const installments = await AmorizationLoanModel.findAll({
-      where: { loanId: id },
-      attributes: ["id"],
-      transaction,
-    });
-    const installmentIds = installments.map((installment: any) => installment.id);
+    // ── ESTORNO ATÓMICO NA TESOURARIA (se crédito aprovado/desembolsado) ──
+    // Devolve o capital desembolsado e estorna a taxa administrativa nas suas
+    // contas de origem antes de eliminar o crédito.
+    let treasuryReversal: any = null;
+    if (Number(loan.status) === 1) {
+      const actor = await actorFromRequest(req);
+      const { reverseLoanDisbursementInTransaction } = await import("../services/treasuryService");
+      treasuryReversal = await reverseLoanDisbursementInTransaction({
+        companyId: Number(loan.companyId),
+        loanId: Number(loan.id),
+        accountNumber: loan.accountNumber,
+        customerId: loan.customerId ? Number(loan.customerId) : null,
+        userId: actor?.id ? Number(actor.id) : null,
+        reason: "Eliminação de crédito desembolsado",
+        transaction,
+      });
+    }
 
     if (installmentIds.length > 0) {
-      await DebtModel.destroy({ where: { amortisationId: { [Op.in]: installmentIds } }, transaction });
+      await DebtModel.destroy({
+        where: {
+          [Op.or]: [
+            { loanId: id },
+            { amortisationId: { [Op.in]: installmentIds } },
+          ],
+        },
+        transaction,
+      });
       await AmorizationLoanModel.destroy({ where: { loanId: id }, transaction });
+    } else {
+      await DebtModel.destroy({ where: { loanId: id }, transaction });
     }
     await GuarateeAssessmentModel.destroy({ where: { loanId: id }, transaction });
     await LoanModel.destroy({ where: { id }, transaction });
     await transaction.commit();
 
+    const returnedSuffix =
+      treasuryReversal && treasuryReversal.reversedCount > 0
+        ? ` Valores devolvidos às contas de origem (${treasuryReversal.items
+            .map((it: any) => `${it.accountLabel}: ${Number(it.amount).toFixed(2)} MZN`)
+            .join("; ")}).`
+        : "";
+
     return res.status(200).json({
       success: true,
-      message: "Crédito e todos os registos associados foram eliminados.",
+      message: `Crédito e todos os registos associados foram eliminados.${returnedSuffix}`,
+      treasuryReversal,
     });
   } catch (error: any) {
     await transaction.rollback();
@@ -830,6 +886,21 @@ const invalidateDisbursedLoan = async (req: Request, res: Response) => {
       });
     }
 
+    // ── ESTORNO ATÓMICO NA TESOURARIA ──
+    // Devolve o valor desembolsado (e estorna a taxa administrativa, se cobrada)
+    // exactamente nas suas contas de origem dentro da mesma transacção SQL.
+    const actor = await actorFromRequest(req);
+    const { reverseLoanDisbursementInTransaction } = await import("../services/treasuryService");
+    const treasuryReversal = await reverseLoanDisbursementInTransaction({
+      companyId: Number(loan.companyId),
+      loanId: Number(loan.id),
+      accountNumber: loan.accountNumber,
+      customerId: loan.customerId ? Number(loan.customerId) : null,
+      userId: actor?.id ? Number(actor.id) : null,
+      reason: "Invalidação de desembolso",
+      transaction,
+    });
+
     if (installmentIds.length > 0) {
       await DebtModel.destroy({
         where: {
@@ -857,12 +928,19 @@ const invalidateDisbursedLoan = async (req: Request, res: Response) => {
     );
     await transaction.commit();
 
+    const returnedSummary =
+      treasuryReversal.reversedCount > 0
+        ? ` Valores devolvidos às contas de origem (${treasuryReversal.items
+            .map((it) => `${it.accountLabel}: ${Number(it.amount).toFixed(2)} MZN`)
+            .join("; ")}).`
+        : "";
+
     // ── SPRINT 5: linha do tempo — quem invalidou o desembolso e quando ──
     try {
       await invalidateLoanDisbursementService({
         loanId: Number(id),
-        actor: await actorFromRequest(req),
-        notes: "Desembolso invalidado — removido o plano de prestações",
+        actor,
+        notes: `Desembolso invalidado — removido o plano de prestações.${returnedSummary}`,
       });
     } catch (timelineError: any) {
       console.error("[Alçadas] Falha ao registar invalidação na linha do tempo:", timelineError?.message || timelineError);
@@ -870,8 +948,9 @@ const invalidateDisbursedLoan = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       success: true,
-      message: "Desembolso invalidado. O crédito voltou a Pendentes e o plano de prestações foi removido.",
+      message: `Desembolso invalidado. O crédito voltou a Pendentes e o plano de prestações foi removido.${returnedSummary}`,
       removedInstallments: installmentIds.length,
+      treasuryReversal,
     });
   } catch (error: any) {
     await transaction.rollback();

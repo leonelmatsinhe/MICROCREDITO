@@ -433,13 +433,24 @@
               </div>
             </template>
             <template v-else>
-              Os registos financeiros não poderão ser recuperados. Deseja continuar?
+              <div v-if="Number(deletingLoan?.status) === 1" class="text-primary text-weight-medium q-mt-sm">
+                <q-icon name="account_balance_wallet" size="16px" class="q-mr-xs" />
+                Os valores desembolsados (e a taxa administrativa, se cobrada) serão devolvidos/estornados nas respectivas contas de origem.
+              </div>
+              <div class="q-mt-xs">Os registos financeiros não poderão ser recuperados. Deseja continuar?</div>
             </template>
           </div>
         </q-card-section>
         <q-card-actions align="right" class="q-pa-md">
-          <q-btn flat label="Cancelar" color="grey" v-close-popup />
-          <q-btn unelevated label="Eliminar" color="negative" :loading="deleting" @click="deleteLoanConfirmed" v-close-popup />
+          <q-btn flat label="Cancelar" color="grey" :disable="deleting" v-close-popup />
+          <q-btn
+            unelevated
+            label="Eliminar"
+            color="negative"
+            :loading="deleting"
+            :disable="Number(deletingLoan?.totalPaid) > 0"
+            @click="deleteLoanConfirmed"
+          />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -451,13 +462,13 @@
           <q-avatar icon="undo" color="orange-8" text-color="white" size="40px" />
           <div class="q-ml-md">
             <div class="text-h6">Invalidar Desembolso</div>
-            <div class="text-caption text-grey-6">O crédito volta para Pendentes.</div>
+            <div class="text-caption text-grey-6">O crédito volta para Pendentes e os valores regressam à origem.</div>
           </div>
         </q-card-section>
         <q-card-section>
           <div class="text-body2">
             Esta acção volta o crédito da conta <strong>{{ invalidatingLoan?.accountNumber }}</strong> para
-            <strong>Pendentes</strong> e apaga as prestações associadas.
+            <strong>Pendentes</strong>, apaga as prestações associadas e devolve o valor desembolsado (e estorna a taxa administrativa, se cobrada) nas respectivas contas de origem.
             <template v-if="Number(invalidatingLoan?.totalPaid) > 0">
               <div class="text-negative text-weight-medium q-mt-sm">
                 <q-icon name="warning" size="16px" class="q-mr-xs" />
@@ -1385,8 +1396,13 @@ function confirmDelete(row) {
 async function deleteLoanConfirmed() {
   deleting.value = true
   try {
-    await api.delete(`/api/loan/${deletingLoan.value.id}`)
-    $q.notify({ type: 'positive', message: 'Crédito eliminado com sucesso', position: 'top' })
+    const { data } = await api.delete(`/api/loan/${deletingLoan.value.id}`)
+    $q.notify({
+      type: 'positive',
+      message: data?.message || 'Crédito eliminado com sucesso',
+      position: 'top',
+      timeout: 6000
+    })
     showDeleteConfirm.value = false
     await fetchLoans()
   } catch (error) {

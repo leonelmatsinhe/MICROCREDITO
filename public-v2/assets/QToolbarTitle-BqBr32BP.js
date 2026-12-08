@@ -1,1 +1,0 @@
-import{Y as s,a4 as t,a3 as e}from"./index-BF2ts_kY.js";const r=s({name:"QToolbarTitle",props:{shrink:Boolean},setup(o,{slots:a}){return()=>t("div",{class:"q-toolbar__title ellipsis"+(o.shrink?" col-shrink":"")},e(a.default))}});export{r as Q};
