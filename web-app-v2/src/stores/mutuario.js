@@ -40,9 +40,10 @@ export const useMutuarioStore = defineStore('mutuario', {
 
   getters: {
     // ── KYC ──
-    // Regra crítica: BI + NUIT + Comprovativo de rendimentos (3 documentos base).
+    // Regra crítica: Número do BI, NUIT e Rendimentos mensais obrigatórios; fotos/ficheiros opcionais.
     isKycComplete: (state) => !!(state.checklist && state.checklist.complete === true),
     kycMissing: (state) => (state.checklist?.missing || []),
+    kycRequiredFields: (state) => (state.checklist?.requiredFields || []),
     kycChecklist: (state) => (state.checklist?.checklist || []),
     kycDocuments: (state) => (state.checklist?.documents || []),
 
@@ -433,6 +434,35 @@ export const useMutuarioStore = defineStore('mutuario', {
     async deleteDocument(docId) {
       const { data } = await api.delete(`/api/document/${docId}`)
       await this.fetchChecklist(this.customer.accountNumber)
+      return data
+    },
+
+    // ── Atualizar dados KYC obrigatórios (Número do BI, NUIT, Rendimentos mensais) ──
+    async updateKycFields({ bi, nuit, monthlySalary }) {
+      if (!this.customer?.id) throw new Error('Mutuário não carregado')
+      const isPJ = String(this.customer?.customerType || '').toUpperCase() === 'PJ'
+      const payload = {
+        customerNuit: String(nuit ?? '').trim() || null,
+        customerMonthlySalary:
+          monthlySalary !== null && monthlySalary !== undefined && String(monthlySalary).trim() !== ''
+            ? String(monthlySalary).trim()
+            : null
+      }
+      if (isPJ) {
+        payload.companyRepresentativeIdNumber = String(bi ?? '').trim() || null
+      } else {
+        payload.customerNationalId = String(bi ?? '').trim() || null
+      }
+      const { data } = await api.put(`/api/customer/${this.customer.id}`, payload)
+      if (!data.success) throw new Error(data.message || 'Erro ao atualizar dados KYC')
+      const acc = this.customer.accountNumber
+      const [custRes] = await Promise.all([
+        api.get(`/api/customer/${acc}`),
+        this.fetchChecklist(acc)
+      ])
+      if (custRes.data?.success) {
+        this.customer = custRes.data.result
+      }
       return data
     },
 

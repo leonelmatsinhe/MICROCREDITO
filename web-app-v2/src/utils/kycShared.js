@@ -1,9 +1,15 @@
 /**
  * Espelho frontend de src/utils/kycDocuments.ts (backend).
- * Mantém a lista de documentos KYC e os alias sincronizados com o servidor,
- * de forma a que a checklist da aba Documentos & KYC classifique os documentos
- * exactamente como o backend os avalia.
+ * Mantém a lista de documentos opcionais (fotos/ficheiros) e a validação dos
+ * 3 dados obrigatórios (Número do BI, NUIT e Rendimentos mensais) sincronizados
+ * com o servidor.
  */
+
+export const KYC_REQUIRED_FIELD_LABELS = {
+  bi: 'Número do BI',
+  nuit: 'NUIT',
+  monthlySalary: 'Rendimentos mensais'
+}
 
 export const KYC_BASE_DOCUMENTS = [
   'BI / Passaporte / Carta de condução',
@@ -17,6 +23,39 @@ export const KYC_FULL_DOCUMENTS = [
   'Foto tipo passe',
   'Contrato autenticado'
 ]
+
+function parsePositiveSalary(raw) {
+  if (raw === null || raw === undefined) return null
+  const cleaned = String(raw).trim().replace(/\s+/g, '').replace(',', '.')
+  if (!cleaned) return null
+  const num = Number(cleaned)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+/**
+ * Avalia os 3 campos obrigatórios (BI, NUIT, Rendimentos mensais) no frontend
+ * com a mesma regra do backend. Fotos/ficheiros são opcionais.
+ */
+export function evaluateCustomerKycFields(customer) {
+  const isPJ = String(customer?.customerType || '').toUpperCase() === 'PJ'
+  const biValue = isPJ
+    ? String(customer?.companyRepresentativeIdNumber || customer?.customerNationalId || '').trim()
+    : String(customer?.customerNationalId || '').trim()
+  const nuitValue = String(customer?.customerNuit || '').trim()
+  const salaryValue = parsePositiveSalary(customer?.customerMonthlySalary)
+
+  const requiredFields = [
+    { key: 'bi', label: KYC_REQUIRED_FIELD_LABELS.bi, filled: biValue.length > 0, value: biValue || null },
+    { key: 'nuit', label: KYC_REQUIRED_FIELD_LABELS.nuit, filled: nuitValue.length > 0, value: nuitValue || null },
+    { key: 'monthlySalary', label: KYC_REQUIRED_FIELD_LABELS.monthlySalary, filled: salaryValue !== null, value: salaryValue }
+  ]
+  const missing = requiredFields.filter(f => !f.filled).map(f => f.label)
+  return {
+    complete: missing.length === 0,
+    missing,
+    requiredFields
+  }
+}
 
 const KYC_ALIASES = {
   'BI / Passaporte / Carta de condução': ['bi', 'bilhete de identidade', 'passaporte', 'carta de condução', 'carta de conducao', 'documento de identificação', 'documento de identificacao'],

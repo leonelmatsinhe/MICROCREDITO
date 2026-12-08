@@ -187,22 +187,29 @@ const createAmortizationLoan = async (req: Request, res: Response) => {
     }
 
     // ── KYC BLOQUEANTE NO DESEMBOLSO ──
-    // Última linha de defesa: mesmo que o pedido tenha sido criado antes da
-    // regra, o dinheiro só sai sem os 3 documentos base (BI, NUIT,
-    // Comprovativo de rendimentos).
-    const kycDocuments = await CustomerDocumentsModel.findAll({
+    // Última linha de defesa: o desembolso exige Número do BI, NUIT e
+    // Rendimentos mensais preenchidos no cadastro do mutuário. Fotos/ficheiros são opcionais.
+    const kycCustomer = await CustomerModel.findOne({
       where: {
         accountNumber: Number(accountNumber),
         companyId: Number(companyId),
       },
+      attributes: [
+        "id",
+        "customerType",
+        "customerNationalId",
+        "companyRepresentativeIdNumber",
+        "customerNuit",
+        "customerMonthlySalary",
+      ],
       raw: true,
     });
-    const kyc = evaluateKyc(kycDocuments as any[]);
+    const kyc = evaluateKyc([], kycCustomer as any);
     if (!kyc.complete) {
       return res.status(400).json({
         success: false,
         error: "KYC_INCOMPLETE",
-        message: `Desembolso bloqueado: checklist KYC incompleta. Documentos em falta: ${kyc.missing.join(", ")}.`,
+        message: `Desembolso bloqueado: dados obrigatórios em falta (${kyc.missing.join(", ")}).`,
         missing: kyc.missing,
       });
     }

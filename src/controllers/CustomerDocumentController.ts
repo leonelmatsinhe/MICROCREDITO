@@ -45,15 +45,35 @@ const getDocumentChecklist = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: "accountNumber é obrigatório." });
     }
 
-    const documents = await CustomerDocumentsModel.findAll({
-      where: {
-        accountNumber: Number(accountNumber),
-        ...(companyId ? { companyId } : {}),
-      },
-      order: [["id", "DESC"]],
-    });
+    const [documents, customer] = await Promise.all([
+      CustomerDocumentsModel.findAll({
+        where: {
+          accountNumber: Number(accountNumber),
+          ...(companyId ? { companyId } : {}),
+        },
+        order: [["id", "DESC"]],
+      }),
+      CustomerModel.findOne({
+        where: {
+          accountNumber: Number(accountNumber),
+          ...(companyId ? { companyId } : {}),
+        },
+        attributes: [
+          "id",
+          "customerType",
+          "customerNationalId",
+          "companyRepresentativeIdNumber",
+          "customerNuit",
+          "customerMonthlySalary",
+        ],
+        raw: true,
+      }),
+    ]);
 
-    const evaluation = evaluateKyc((documents || []).map((d: any) => d.toJSON ? d.toJSON() : d));
+    const evaluation = evaluateKyc(
+      (documents || []).map((d: any) => (d.toJSON ? d.toJSON() : d)),
+      customer as any
+    );
 
     return res.status(200).json({
       success: true,
@@ -61,12 +81,14 @@ const getDocumentChecklist = async (req: Request, res: Response) => {
         accountNumber: Number(accountNumber),
         complete: evaluation.complete,
         missing: evaluation.missing,
+        requiredFields: evaluation.requiredFields,
         present: evaluation.present,
         total: evaluation.total,
         documents: evaluation.documents,
         checklist: KYC_FULL_DOCUMENTS.map((name) => ({
           name,
           uploaded: evaluation.present.includes(name),
+          optional: true,
         })),
       },
     });

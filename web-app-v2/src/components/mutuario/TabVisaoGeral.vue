@@ -435,9 +435,9 @@ const guaranteeTargetLabel = computed(() => {
 
 const pendingSteps = computed(() => [
   {
-    label: 'Dossier KYC',
+    label: 'Dados KYC obrigatórios',
     ok: store.isKycComplete,
-    detail: store.isKycComplete ? 'Documentos base completos' : `Falta: ${store.kycMissing.join(', ') || '—'}`
+    detail: store.isKycComplete ? 'BI, NUIT e Rendimentos preenchidos' : `Falta: ${store.kycMissing.join(', ') || '—'}`
   },
   {
     label: 'Garantias',
@@ -455,10 +455,10 @@ const pendingSteps = computed(() => [
 const nextPendingAction = computed(() => {
   if (!store.isKycComplete) {
     return {
-      label: 'Completar KYC',
+      label: 'Completar dados KYC',
       icon: 'lock_open',
       color: 'deep-orange-9',
-      hint: 'Desembolso bloqueado até o dossier estar completo',
+      hint: 'Desembolso bloqueado até preencher BI, NUIT e Rendimentos',
       handler: () => emit('go-to-tab', 'docs')
     }
   }

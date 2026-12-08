@@ -11,11 +11,11 @@
             <div class="kyc-banner-tag">Exigência Regulatória Banco de Moçambique</div>
             <div class="kyc-banner-title">Desembolso bloqueado</div>
             <div class="kyc-banner-subtitle">
-              Falta {{ missingRequiredCount }} documento obrigatório:
+              Falta(m) {{ missingRequiredCount }} dado(s) obrigatório(s):
               <strong>{{ missingRequiredNames }}</strong>
             </div>
             <div class="text-caption text-grey-7 q-mt-xs">
-              Nenhum crédito deste mutuário pode ser aprovado ou desembolsado até a regularização integral dos documentos base.
+              Número do BI, NUIT e Rendimentos mensais são obrigatórios no acto da concessão/desembolso. Fotos ou ficheiros são opcionais.
             </div>
           </div>
         </div>
@@ -24,10 +24,10 @@
           <div class="kyc-progress-box">
             <div class="row items-center justify-between q-mb-xs">
               <span class="text-weight-bold text-grey-8" style="font-size: 13px">
-                Progresso dos Documentos Base
+                Progresso dos Dados Obrigatórios
               </span>
               <span class="text-weight-bolder text-negative" style="font-size: 14px">
-                {{ completedRequiredCount }} de {{ totalRequiredCount }} concluídos ({{ requiredProgressPct }}%)
+                {{ completedRequiredCount }} de {{ totalRequiredCount }} preenchidos ({{ requiredProgressPct }}%)
               </span>
             </div>
             <q-linear-progress
@@ -38,7 +38,7 @@
               track-color="grey-3"
             />
             <div class="text-caption text-grey-6 q-mt-xs text-right" style="font-size: 11px">
-              Restante: <strong>{{ missingRequiredCount }} documento(s)</strong> para desbloquear a concessão
+              Restante: <strong>{{ missingRequiredCount }} dado(s)</strong> para desbloquear a concessão
             </div>
           </div>
         </div>
@@ -53,24 +53,24 @@
         </q-avatar>
         <div class="col">
           <div class="text-subtitle1 text-weight-bold text-positive">
-            Dossier KYC regularizado — Desembolso habilitado
+            Dados KYC regularizados — Concessão e desembolso habilitados
           </div>
           <div class="text-caption text-grey-8">
-            Todos os 3 documentos regulamentares foram enviados e validados. O mutuário está apto a receber crédito.
+            Número do BI, NUIT e Rendimentos mensais preenchidos. O envio de documentos em foto ou PDF é opcional.
           </div>
         </div>
       </div>
     </section>
 
     <!-- ══════════ 2. CHECKLIST HIERÁRQUICA ══════════ -->
-    <!-- LINHA 1: DOCUMENTOS OBRIGATÓRIOS PARA DESEMBOLSO -->
+    <!-- LINHA 1: DADOS OBRIGATÓRIOS PARA CONCESSÃO / DESEMBOLSO -->
     <div class="checklist-section q-mb-lg">
       <div class="row items-center justify-between q-mb-sm">
         <div class="section-title">
           <q-icon name="verified_user" size="18px" color="primary" class="q-mr-xs" />
-          Obrigatórios para desembolso
+          Obrigatórios para concessão e desembolso
           <span class="text-caption text-weight-normal text-grey-6 q-ml-sm">
-            (Exigência legal do Banco de Moçambique)
+            (Número do BI, NUIT e Rendimentos mensais)
           </span>
         </div>
         <q-badge
@@ -78,19 +78,19 @@
           rounded
           class="text-weight-bold"
         >
-          {{ missingRequiredCount === 0 ? 'Todos validados' : `Falta ${missingRequiredCount}` }}
+          {{ missingRequiredCount === 0 ? 'Todos preenchidos' : `Falta ${missingRequiredCount}` }}
         </q-badge>
       </div>
 
       <div class="row q-col-gutter-md">
         <div
-          v-for="item in requiredChecklist"
-          :key="item.name"
+          v-for="item in requiredFieldChecklist"
+          :key="item.key"
           class="col-12 col-md-4"
         >
-          <!-- Card de documento que FALTA (2x mais destacado) -->
+          <!-- Card de dado obrigatório em FALTA -->
           <div
-            v-if="!item.uploaded"
+            v-if="!item.filled"
             class="doc-card doc-card--missing"
           >
             <div class="row items-start no-wrap">
@@ -99,11 +99,11 @@
               </q-avatar>
               <div class="col">
                 <div class="row items-center justify-between no-wrap">
-                  <div class="doc-card__title text-negative">{{ item.name }}</div>
+                  <div class="doc-card__title text-negative">{{ item.label }}</div>
                   <q-badge color="negative" label="Falta" rounded class="text-weight-bold" />
                 </div>
                 <div class="doc-card__hint text-negative q-mt-xs">
-                  Obrigatório para desembolso do crédito
+                  Obrigatório para concessão e desembolso do crédito
                 </div>
               </div>
             </div>
@@ -112,14 +112,14 @@
               unelevated
               no-caps
               color="negative"
-              icon="cloud_upload"
-              label="Carregar agora"
+              icon="edit"
+              label="Preencher agora"
               class="full-width q-mt-md doc-card__cta"
-              @click="selectDocForUpload(item.name)"
+              @click="openKycDataDialog(item.key)"
             />
           </div>
 
-          <!-- Card de documento OK (Verde e limpo) -->
+          <!-- Card de dado obrigatório OK -->
           <div
             v-else
             class="doc-card doc-card--ok"
@@ -130,17 +130,17 @@
               </q-avatar>
               <div class="col">
                 <div class="row items-center justify-between no-wrap">
-                  <div class="doc-card__title text-green-10">{{ item.name }}</div>
+                  <div class="doc-card__title text-green-10">{{ item.label }}</div>
                   <q-badge color="positive" label="OK" rounded class="text-weight-bold" />
                 </div>
-                <div class="doc-card__hint text-grey-7 q-mt-xs">
-                  Enviado em {{ formatDate(item.uploadedAt) }}
+                <div class="doc-card__hint text-grey-9 text-weight-bold q-mt-xs">
+                  {{ formatRequiredValue(item) }}
                 </div>
               </div>
             </div>
             <div class="row items-center justify-between q-mt-md q-pt-sm" style="border-top: 1px solid #dcfce7">
               <span class="text-caption text-positive text-weight-bold">
-                <q-icon name="task_alt" size="14px" /> Validado no dossier
+                <q-icon name="task_alt" size="14px" /> Preenchido no cadastro
               </span>
               <q-btn
                 flat
@@ -148,9 +148,9 @@
                 no-caps
                 size="sm"
                 color="primary"
-                label="Substituir"
-                icon="refresh"
-                @click="selectDocForUpload(item.name)"
+                label="Atualizar"
+                icon="edit"
+                @click="openKycDataDialog(item.key)"
               />
             </div>
           </div>
@@ -158,19 +158,24 @@
       </div>
     </div>
 
-    <!-- LINHA 2: DOCUMENTOS EXTRAS (Visual discreto, cinza claro) -->
+    <!-- LINHA 2: DOCUMENTOS EM FOTO / FICHEIRO (TODOS OPCIONAIS) -->
     <div class="checklist-section q-mb-lg">
-      <div class="section-title q-mb-sm">
-        <q-icon name="post_add" size="18px" color="grey-7" class="q-mr-xs" />
-        Documentos complementares / extras
-        <span class="text-caption text-weight-normal text-grey-6 q-ml-sm">
-          (Apoio à análise cadastral e conformidade)
-        </span>
+      <div class="row items-center justify-between q-mb-sm">
+        <div class="section-title">
+          <q-icon name="photo_library" size="18px" color="grey-7" class="q-mr-xs" />
+          Documentos em foto ou ficheiro
+          <span class="text-caption text-weight-normal text-grey-6 q-ml-sm">
+            (Opcionais — não bloqueiam a concessão nem o desembolso)
+          </span>
+        </div>
+        <q-badge color="grey-6" rounded class="text-weight-bold">
+          {{ uploadedDocsCount }} de {{ optionalDocsChecklist.length }} anexados (Opcional)
+        </q-badge>
       </div>
 
       <div class="row q-col-gutter-md">
         <div
-          v-for="item in extraChecklist"
+          v-for="item in optionalDocsChecklist"
           :key="item.name"
           class="col-12 col-sm-6 col-md-4"
         >
@@ -185,28 +190,26 @@
               <div class="col">
                 <div class="text-weight-bold text-grey-9" style="font-size: 13px">{{ item.name }}</div>
                 <div class="text-caption text-grey-5">
-                  {{ item.uploaded ? `Enviado em ${formatDate(item.uploadedAt)}` : 'Documento facultativo' }}
+                  {{ item.uploaded ? `Enviado em ${formatDate(item.uploadedAt)}` : 'Foto / ficheiro opcional' }}
                 </div>
               </div>
               <q-btn
-                v-if="!item.uploaded"
                 flat
                 dense
                 no-caps
                 size="sm"
                 color="primary"
-                label="Adicionar"
-                icon="add"
+                :label="item.uploaded ? 'Substituir' : 'Adicionar'"
+                :icon="item.uploaded ? 'refresh' : 'add'"
                 @click="selectDocForUpload(item.name)"
               />
-              <q-badge v-else color="grey-3" text-color="grey-8" label="Extra" rounded />
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- ══════════ 3. FORMULÁRIO DE UPLOAD CONECTADO ══════════ -->
+    <!-- ══════════ 3. FORMULÁRIO DE UPLOAD CONECTADO (OPCIONAL) ══════════ -->
     <div ref="uploadSectionRef" class="upload-box-card q-mb-lg">
       <div class="row items-center justify-between q-mb-md">
         <div class="row items-center no-wrap">
@@ -215,10 +218,10 @@
           </q-avatar>
           <div>
             <div class="text-subtitle2 text-weight-bold text-slate-800">
-              Carregar Documento ao Dossier
+              Carregar Documento ao Dossier (Opcional)
             </div>
             <div class="text-caption text-grey-6">
-              O documento anexado actualiza imediatamente o estado do dossier de desembolso.
+              Anexe fotos ou PDFs de apoio ao processo do mutuário quando disponível.
             </div>
           </div>
         </div>
@@ -319,15 +322,6 @@
                 <span class="text-weight-bold text-slate-900" style="font-size: 13px">
                   {{ props.row.documentName }}
                 </span>
-                <q-badge
-                  v-if="isBaseDoc(props.row.documentName)"
-                  color="teal-8"
-                  text-color="white"
-                  rounded
-                  class="q-ml-sm text-weight-bold base-doc-badge"
-                >
-                  <q-icon name="verified" size="11px" class="q-mr-xs" /> Base Obrigatória
-                </q-badge>
               </div>
             </div>
           </q-td>
@@ -402,7 +396,6 @@
         <div v-for="doc in store.kycDocuments" :key="doc.id" class="doc-mobile-item q-mb-sm">
           <div class="row items-center justify-between no-wrap q-mb-xs">
             <div class="text-weight-bold text-slate-900">{{ doc.documentName }}</div>
-            <q-badge v-if="isBaseDoc(doc.documentName)" color="teal" text-color="white" label="Base" rounded />
           </div>
           <div class="text-caption text-grey-6 q-mb-sm">
             Enviado em {{ formatDate(doc.createdAt) }} por {{ doc.uploadedBy || 'Sistema' }}
@@ -452,6 +445,72 @@
         </q-card-section>
       </q-card>
     </q-dialog>
+
+    <!-- Modal rápido para preencher Dados KYC Obrigatórios (BI, NUIT, Rendimentos mensais) -->
+    <q-dialog v-model="showKycDataDialog" persistent>
+      <q-card style="min-width: 420px; max-width: 95vw; border-radius: 16px">
+        <q-card-section class="row items-center bg-primary text-white">
+          <q-icon name="verified_user" size="22px" class="q-mr-sm" />
+          <div class="text-subtitle1 text-weight-bold">Dados Obrigatórios para Concessão / Desembolso</div>
+          <q-space />
+          <q-btn flat round dense icon="close" color="white" @click="showKycDataDialog = false" />
+        </q-card-section>
+
+        <q-card-section class="q-gutter-md q-pt-md">
+          <div class="text-caption text-grey-7">
+            Preencha o Número do BI, NUIT e Rendimentos mensais do mutuário. O envio de fotos ou ficheiros é opcional.
+          </div>
+          <q-input
+            v-model="kycDataForm.bi"
+            dense
+            outlined
+            :label="isPJ ? 'Número do BI do Representante *' : 'Número do BI *'"
+            :autofocus="focusField === 'bi'"
+            :rules="[val => !!String(val || '').trim() || 'Número do BI é obrigatório']"
+          >
+            <template v-slot:prepend><q-icon name="badge" size="18px" color="primary" /></template>
+          </q-input>
+
+          <q-input
+            v-model="kycDataForm.nuit"
+            dense
+            outlined
+            label="NUIT *"
+            :autofocus="focusField === 'nuit'"
+            :rules="[val => !!String(val || '').trim() || 'NUIT é obrigatório']"
+          >
+            <template v-slot:prepend><q-icon name="fingerprint" size="18px" color="primary" /></template>
+          </q-input>
+
+          <q-input
+            v-model.number="kycDataForm.monthlySalary"
+            dense
+            outlined
+            type="number"
+            min="1"
+            step="any"
+            label="Rendimentos mensais (MZN) *"
+            :autofocus="focusField === 'monthlySalary'"
+            :rules="[val => Number(val) > 0 || 'Informe um rendimento mensal superior a zero']"
+          >
+            <template v-slot:prepend><q-icon name="payments" size="18px" color="primary" /></template>
+          </q-input>
+        </q-card-section>
+
+        <q-card-actions align="right" class="q-pa-md">
+          <q-btn flat no-caps color="grey-7" label="Cancelar" @click="showKycDataDialog = false" />
+          <q-btn
+            unelevated
+            no-caps
+            color="positive"
+            icon="save"
+            label="Guardar dados"
+            :loading="savingKycData"
+            @click="saveKycData"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </div>
 </template>
 
@@ -460,7 +519,7 @@ import { ref, computed } from 'vue'
 import { useQuasar } from 'quasar'
 import { useMutuarioStore } from '@/stores/mutuario'
 import { useAuthStore } from '@/stores/auth'
-import { toCanonicalDocumentName } from '@/utils/kycShared'
+import { toCanonicalDocumentName, evaluateCustomerKycFields } from '@/utils/kycShared'
 
 const $q = useQuasar()
 const store = useMutuarioStore()
@@ -469,6 +528,57 @@ const authStore = useAuthStore()
 const uploadSectionRef = ref(null)
 const showPreview = ref(false)
 const previewDoc = ref(null)
+const showKycDataDialog = ref(false)
+const savingKycData = ref(false)
+const focusField = ref('bi')
+const kycDataForm = ref({ bi: '', nuit: '', monthlySalary: null })
+
+const isPJ = computed(() => String(store.customer?.customerType || '').toUpperCase() === 'PJ')
+
+function openKycDataDialog(fieldKey = 'bi') {
+  focusField.value = fieldKey
+  const c = store.customer || {}
+  kycDataForm.value = {
+    bi: isPJ.value
+      ? (c.companyRepresentativeIdNumber || c.customerNationalId || '')
+      : (c.customerNationalId || ''),
+    nuit: c.customerNuit || '',
+    monthlySalary: Number(c.customerMonthlySalary) > 0 ? Number(c.customerMonthlySalary) : null
+  }
+  showKycDataDialog.value = true
+}
+
+async function saveKycData() {
+  const bi = String(kycDataForm.value.bi || '').trim()
+  const nuit = String(kycDataForm.value.nuit || '').trim()
+  const salary = Number(kycDataForm.value.monthlySalary)
+  if (!bi || !nuit || !Number.isFinite(salary) || salary <= 0) {
+    $q.notify({
+      type: 'warning',
+      message: 'Preencha Número do BI, NUIT e Rendimentos mensais (> 0).',
+      position: 'top'
+    })
+    return
+  }
+  savingKycData.value = true
+  try {
+    await store.updateKycFields({ bi, nuit, monthlySalary: salary })
+    showKycDataDialog.value = false
+    $q.notify({
+      type: 'positive',
+      message: 'Dados KYC obrigatórios actualizados com sucesso!',
+      position: 'top'
+    })
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.message || e.message || 'Erro ao guardar dados KYC',
+      position: 'top'
+    })
+  } finally {
+    savingKycData.value = false
+  }
+}
 
 function docUrl(doc) {
   const url = doc?.documentFileUrl || doc?.fileUrl || doc?.url || ''
@@ -494,27 +604,21 @@ function openExternal(doc) {
 const uploading = ref(false)
 const uploadForm = ref({ documentName: null, file: null })
 
-// Os 3 primeiros são regulamentares do Banco de Moçambique (Bloqueiam desembolso)
-const BASE_DOCS = [
+// Todos os tipos de documentos em foto/ficheiro são opcionais
+const documentTypeOptions = [
   'BI / Passaporte / Carta de condução',
   'NUIT',
-  'Comprovativo de rendimentos'
-]
-
-const EXTRA_DOCS = [
+  'Comprovativo de rendimentos',
   'Declaração do bairro',
   'Foto tipo passe',
   'Contrato autenticado'
 ]
 
-const documentTypeOptions = [...BASE_DOCS, ...EXTRA_DOCS]
-
-// Helper para conectar o clique no card de falta direto com o upload pré-selecionado
 function selectDocForUpload(docName) {
   uploadForm.value.documentName = docName
   $q.notify({
     type: 'info',
-    message: `Documento "${docName}" pré-selecionado para envio.`,
+    message: `Documento "${docName}" pré-selecionado para envio opcional.`,
     position: 'top',
     timeout: 2000
   })
@@ -523,38 +627,16 @@ function selectDocForUpload(docName) {
   }
 }
 
-// Checklist calculada
-const allChecklistItems = computed(() => {
-  const map = new Map()
-  for (const doc of store.kycDocuments) {
-    const canonical = toCanonicalDocumentName(doc.documentName)
-    if (canonical && !map.has(canonical)) {
-      map.set(canonical, {
-        name: canonical,
-        uploaded: true,
-        uploadedAt: doc.createdAt,
-        required: BASE_DOCS.includes(canonical)
-      })
-    }
+// 3 dados obrigatórios (vindos do backend via checklist.requiredFields ou fallback local)
+const requiredFieldChecklist = computed(() => {
+  if (store.kycRequiredFields && store.kycRequiredFields.length > 0) {
+    return store.kycRequiredFields
   }
-  return documentTypeOptions.map(name => {
-    const found = map.get(name)
-    if (found) return found
-    const isBase = BASE_DOCS.includes(name)
-    return { name, uploaded: false, uploadedAt: null, required: isBase }
-  })
+  return evaluateCustomerKycFields(store.customer).requiredFields
 })
 
-const requiredChecklist = computed(() =>
-  allChecklistItems.value.filter(item => item.required)
-)
-
-const extraChecklist = computed(() =>
-  allChecklistItems.value.filter(item => !item.required)
-)
-
-const totalRequiredCount = computed(() => requiredChecklist.value.length)
-const completedRequiredCount = computed(() => requiredChecklist.value.filter(i => i.uploaded).length)
+const totalRequiredCount = computed(() => requiredFieldChecklist.value.length)
+const completedRequiredCount = computed(() => requiredFieldChecklist.value.filter(i => i.filled).length)
 const missingRequiredCount = computed(() => totalRequiredCount.value - completedRequiredCount.value)
 const requiredProgressPct = computed(() =>
   totalRequiredCount.value > 0
@@ -563,9 +645,40 @@ const requiredProgressPct = computed(() =>
 )
 
 const missingRequiredNames = computed(() => {
-  const missing = requiredChecklist.value.filter(i => !i.uploaded).map(i => i.name)
+  const missing = requiredFieldChecklist.value.filter(i => !i.filled).map(i => i.label)
   return missing.join(', ') || 'Nenhum'
 })
+
+function formatRequiredValue(item) {
+  if (item.key === 'monthlySalary') {
+    const num = Number(item.value) || 0
+    return `${num.toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MZN`
+  }
+  return String(item.value || '—')
+}
+
+// Todos os 6 documentos em foto/ficheiro são opcionais
+const optionalDocsChecklist = computed(() => {
+  const map = new Map()
+  for (const doc of store.kycDocuments) {
+    const canonical = toCanonicalDocumentName(doc.documentName)
+    if (canonical && !map.has(canonical)) {
+      map.set(canonical, {
+        name: canonical,
+        uploaded: true,
+        uploadedAt: doc.createdAt
+      })
+    }
+  }
+  return documentTypeOptions.map(name => {
+    const found = map.get(name)
+    return found || { name, uploaded: false, uploadedAt: null }
+  })
+})
+
+const uploadedDocsCount = computed(() =>
+  optionalDocsChecklist.value.filter(i => i.uploaded).length
+)
 
 const docColumns = [
   { name: 'documentName', label: 'Documento Anexado', field: 'documentName', align: 'left' },
@@ -573,11 +686,6 @@ const docColumns = [
   { name: 'uploadedBy', label: 'Enviado por', field: 'uploadedBy', align: 'left' },
   { name: 'actions', label: 'Ações', field: 'actions', align: 'right' }
 ]
-
-function isBaseDoc(name) {
-  const canonical = toCanonicalDocumentName(name)
-  return BASE_DOCS.some(base => toCanonicalDocumentName(base) === canonical)
-}
 
 function formatDate(dateStr) {
   return dateStr ? new Date(dateStr).toLocaleDateString('pt-MZ') : '—'
@@ -597,7 +705,7 @@ async function uploadDocument() {
       documentName: uploadForm.value.documentName,
       uploadedBy: authStore.userName || 'Sistema'
     })
-    $q.notify({ type: 'positive', message: 'Documento enviado com sucesso! Dossier actualizado.', position: 'top' })
+    $q.notify({ type: 'positive', message: 'Documento anexado com sucesso!', position: 'top' })
     uploadForm.value = { documentName: null, file: null }
   } catch (e) {
     $q.notify({ type: 'negative', message: e.message || 'Erro ao carregar documento', position: 'top' })
@@ -609,7 +717,7 @@ async function uploadDocument() {
 function removeDocument(doc) {
   $q.dialog({
     title: 'Confirmar remoção',
-    message: `Deseja eliminar o documento "${doc.documentName}"? Caso seja um documento base, o desembolso será bloqueado.`,
+    message: `Deseja eliminar o documento opcional "${doc.documentName}"?`,
     cancel: 'Cancelar',
     ok: { label: 'Eliminar', color: 'negative' },
     persistent: true

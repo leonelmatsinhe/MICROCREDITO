@@ -132,16 +132,16 @@
           <q-avatar size="56px" class="lock-overlay__icon">
             <q-icon name="lock" size="30px" />
           </q-avatar>
-          <div class="lock-overlay__title">Complete o processo KYC para desbloquear a simulação</div>
+          <div class="lock-overlay__title">Preencha os dados KYC obrigatórios para desbloquear a simulação</div>
           <div class="lock-overlay__text">
-            Documento em falta: <strong>{{ store.kycMissing.join(', ') || '—' }}</strong>
+            Dados em falta: <strong>{{ store.kycMissing.join(', ') || '—' }}</strong>
           </div>
           <q-btn
             unelevated
             no-caps
             color="primary"
-            icon="folder_shared"
-            label="Ir para Documentos"
+            icon="verified_user"
+            label="Preencher dados KYC"
             class="q-mt-md lock-overlay__btn"
             @click="$emit('go-to-tab', 'docs')"
           />
@@ -162,10 +162,10 @@
             <q-icon name="gpp_maybe" size="24px" />
           </q-avatar>
           <div>
-            <div class="kyc-alert__title">Desembolso bloqueado — Dossier KYC incompleto</div>
+            <div class="kyc-alert__title">Desembolso bloqueado — Dados KYC obrigatórios em falta</div>
             <div class="kyc-alert__text">
-              Documento em falta: <strong>{{ store.kycMissing.join(', ') || '—' }}</strong>.
-              Nenhum crédito pode ser submetido ou desembolsado até o dossier estar completo.
+              Dados em falta: <strong>{{ store.kycMissing.join(', ') || '—' }}</strong>.
+              Número do BI, NUIT e Rendimentos mensais são obrigatórios para concessão e desembolso (fotos/ficheiros são opcionais).
             </div>
           </div>
         </div>
@@ -175,8 +175,8 @@
             no-caps
             color="deep-orange-9"
             text-color="white"
-            icon="upload_file"
-            label="Ir para Documentos"
+            icon="edit"
+            label="Preencher dados KYC"
             class="kyc-alert__btn"
             @click="$emit('go-to-tab', 'docs')"
           />

@@ -63,19 +63,29 @@ const subtractMonths = (dateStr: string, months: number): string | null => {
 // src/utils/capacityRule.ts e partilhada com o motor de alçadas (SPRINT 5).
 
 /**
- * Verifica a checklist KYC do mutuário antes de criar/desembolsar crédito.
- * Regra: nenhum crédito avança sem os 3 documentos base (BI, NUIT,
- * Comprovativo de rendimentos).
+ * Verifica os dados KYC obrigatórios do mutuário antes de criar/conceder crédito.
+ * Regra: Número do BI, NUIT e Rendimentos mensais são obrigatórios;
+ * fotos ou ficheiros de documentos são opcionais.
  */
-const validateKycForLoan = async (accountNumber: any, companyId: any) => {
-  const documents = await CustomerDocumentsModel.findAll({
-    where: {
-      accountNumber: Number(accountNumber),
-      companyId: Number(companyId),
-    },
-    raw: true,
-  });
-  return evaluateKyc(documents as any[]);
+const validateKycForLoan = async (accountNumber: any, companyId: any, customerData?: any) => {
+  const customer =
+    customerData ||
+    (await CustomerModel.findOne({
+      where: {
+        accountNumber: Number(accountNumber),
+        companyId: Number(companyId),
+      },
+      attributes: [
+        "id",
+        "customerType",
+        "customerNationalId",
+        "companyRepresentativeIdNumber",
+        "customerNuit",
+        "customerMonthlySalary",
+      ],
+      raw: true,
+    }));
+  return evaluateKyc([], customer as any);
 };
 
 /**
@@ -320,21 +330,32 @@ const createLoan = async (req: Request, res: Response) => {
     });
   }
 
-  const customer = await CustomerModel.findOne({
+  const customer: any = await CustomerModel.findOne({
     where: { companyId, accountNumber },
-    attributes: ["id"],
+    attributes: [
+      "id",
+      "customerType",
+      "customerNationalId",
+      "companyRepresentativeIdNumber",
+      "customerNuit",
+      "customerMonthlySalary",
+    ],
   });
   if (!customer) {
     return res.status(404).json({ success: false, message: "Mutuário não encontrado." });
   }
 
-  // ── KYC BLOQUEANTE: sem os 3 documentos base, nenhum crédito é criado ──
-  const kyc = await validateKycForLoan(accountNumber, companyId);
+  // ── KYC BLOQUEANTE: Número do BI, NUIT e Rendimentos mensais obrigatórios (fotos opcionais) ──
+  const kyc = await validateKycForLoan(
+    accountNumber,
+    companyId,
+    customer.toJSON ? customer.toJSON() : customer
+  );
   if (!kyc.complete) {
     return res.status(400).json({
       success: false,
       error: "KYC_INCOMPLETE",
-      message: `Checklist KYC incompleta. Documentos em falta: ${kyc.missing.join(", ")}.`,
+      message: `Concessão bloqueada: dados obrigatórios em falta (${kyc.missing.join(", ")}).`,
       missing: kyc.missing,
     });
   }

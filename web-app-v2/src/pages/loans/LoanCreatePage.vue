@@ -68,6 +68,35 @@
                 </div>
               </div>
 
+              <!-- Alerta de dados KYC obrigatórios em falta -->
+              <q-banner
+                v-if="selectedCustomer && !selectedCustomerKyc.complete"
+                dense
+                rounded
+                class="bg-red-1 text-negative"
+              >
+                <template v-slot:avatar>
+                  <q-icon name="lock" color="negative" />
+                </template>
+                <div class="text-weight-bold" style="font-size: 13px">
+                  Concessão bloqueada — dados obrigatórios em falta: {{ selectedCustomerKyc.missing.join(', ') }}
+                </div>
+                <div class="text-caption">
+                  Preencha o Número do BI, NUIT e Rendimentos mensais na ficha do mutuário (fotos/ficheiros são opcionais).
+                </div>
+                <template v-slot:action>
+                  <q-btn
+                    flat
+                    dense
+                    no-caps
+                    color="negative"
+                    label="Abrir ficha"
+                    icon="open_in_new"
+                    @click="router.push(`/mutuarios/${selectedCustomer.accountNumber}`)"
+                  />
+                </template>
+              </q-banner>
+
               <!-- Amount -->
               <q-input
                 v-model.number="form.amount"
@@ -296,6 +325,7 @@ import { useLoansStore } from '@/stores/loans'
 import { useCustomerStore } from '@/stores/customers'
 import { useSettingsStore } from '@/stores/settings'
 import { formatMoney } from '@/utils/formatters'
+import { evaluateCustomerKycFields } from '@/utils/kycShared'
 
 const $q = useQuasar()
 const router = useRouter()
@@ -319,6 +349,7 @@ const form = ref({
 
 // State
 const selectedCustomer = ref(null)
+const selectedCustomerKyc = computed(() => evaluateCustomerKycFields(selectedCustomer.value))
 const selectedRate = ref(0)
 const maxCapacity = ref(0)
 const estimatedInstallment = ref(0)
@@ -413,6 +444,9 @@ function onRateSelect(rateId) {
 // Can submit
 const canSubmit = computed(() => {
   if (!form.value.accountNumber || !form.value.amount || !form.value.numberOfInstallments || !form.value.interestRateId || !form.value.creditManager) {
+    return false
+  }
+  if (!selectedCustomerKyc.value.complete) {
     return false
   }
   if (capacityExceeded.value && (!form.value.capacityExcessObservation || form.value.capacityExcessObservation.length < 10)) {
