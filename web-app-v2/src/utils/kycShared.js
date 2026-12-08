@@ -33,8 +33,8 @@ function parsePositiveSalary(raw) {
 }
 
 /**
- * Avalia os 3 campos obrigatórios (BI, NUIT, Rendimentos mensais) no frontend
- * com a mesma regra do backend. Fotos/ficheiros são opcionais.
+ * Avalia os 2 campos obrigatórios (Número do BI e Rendimentos mensais) no frontend
+ * com a mesma regra do backend. NUIT (exibido como N/D se vazio) e fotos/ficheiros são opcionais.
  */
 export function evaluateCustomerKycFields(customer) {
   const isPJ = String(customer?.customerType || '').toUpperCase() === 'PJ'
@@ -46,14 +46,14 @@ export function evaluateCustomerKycFields(customer) {
 
   const requiredFields = [
     { key: 'bi', label: KYC_REQUIRED_FIELD_LABELS.bi, filled: biValue.length > 0, value: biValue || null },
-    { key: 'nuit', label: KYC_REQUIRED_FIELD_LABELS.nuit, filled: nuitValue.length > 0, value: nuitValue || null },
     { key: 'monthlySalary', label: KYC_REQUIRED_FIELD_LABELS.monthlySalary, filled: salaryValue !== null, value: salaryValue }
   ]
   const missing = requiredFields.filter(f => !f.filled).map(f => f.label)
   return {
     complete: missing.length === 0,
     missing,
-    requiredFields
+    requiredFields,
+    nuit: nuitValue || 'N/D'
   }
 }
 

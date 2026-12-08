@@ -165,7 +165,7 @@
             <div class="kyc-alert__title">Desembolso bloqueado — Dados KYC obrigatórios em falta</div>
             <div class="kyc-alert__text">
               Dados em falta: <strong>{{ store.kycMissing.join(', ') || '—' }}</strong>.
-              Número do BI, NUIT e Rendimentos mensais são obrigatórios para concessão e desembolso (fotos/ficheiros são opcionais).
+              Número do BI e Rendimentos mensais são obrigatórios para concessão e desembolso (NUIT e fotos/ficheiros são opcionais).
             </div>
           </div>
         </div>

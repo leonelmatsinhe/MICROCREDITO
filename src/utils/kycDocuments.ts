@@ -7,9 +7,10 @@
  *  - feedback em tempo real na aba "Documentos & KYC" do mutuário.
  *
  * Regra de negócio:
- *  - OBRIGATÓRIOS para concessão e desembolso: Número do BI, NUIT e Rendimentos mensais
+ *  - OBRIGATÓRIOS para concessão e desembolso: Número do BI e Rendimentos mensais
  *    (campos cadastrais do mutuário).
- *  - OPCIONAIS: envio de fotos ou ficheiros (BI, NUIT, Comprovativo de rendimentos,
+ *  - OPCIONAIS (não bloqueiam o desembolso): NUIT (exibido como "N/D" quando vazio)
+ *    e envio de fotos ou ficheiros (BI, NUIT, Comprovativo de rendimentos,
  *    Declaração do bairro, Foto tipo passe, Contrato autenticado).
  */
 
@@ -120,8 +121,8 @@ const parsePositiveSalary = (raw: unknown): number | null => {
 
 /**
  * Avalia os requisitos KYC para concessão/desembolso:
- *  - Obrigatórios: Número do BI, NUIT e Rendimentos mensais (> 0) no cadastro do mutuário.
- *  - Opcionais: documentos em foto/ficheiro em customer_documents (listados para apoio).
+ *  - Obrigatórios: Número do BI e Rendimentos mensais (> 0) no cadastro do mutuário.
+ *  - Opcionais (não bloqueantes): NUIT (N/D se ausente) e fotos/ficheiros em customer_documents.
  */
 export const evaluateKyc = (
   documents: KycDocumentRow[],
@@ -141,7 +142,6 @@ export const evaluateKyc = (
   const biValue = isPJ
     ? String(customer?.companyRepresentativeIdNumber || customer?.customerNationalId || "").trim()
     : String(customer?.customerNationalId || "").trim();
-  const nuitValue = String(customer?.customerNuit || "").trim();
   const salaryValue = parsePositiveSalary(customer?.customerMonthlySalary);
 
   const requiredFields: KycRequiredFieldItem[] = [
@@ -150,12 +150,6 @@ export const evaluateKyc = (
       label: KYC_REQUIRED_FIELD_LABELS.bi,
       filled: biValue.length > 0,
       value: biValue || null,
-    },
-    {
-      key: "nuit",
-      label: KYC_REQUIRED_FIELD_LABELS.nuit,
-      filled: nuitValue.length > 0,
-      value: nuitValue || null,
     },
     {
       key: "monthlySalary",

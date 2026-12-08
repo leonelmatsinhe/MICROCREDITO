@@ -82,7 +82,7 @@
                   Concessão bloqueada — dados obrigatórios em falta: {{ selectedCustomerKyc.missing.join(', ') }}
                 </div>
                 <div class="text-caption">
-                  Preencha o Número do BI, NUIT e Rendimentos mensais na ficha do mutuário (fotos/ficheiros são opcionais).
+                  Preencha o Número do BI e Rendimentos mensais na ficha do mutuário (NUIT e fotos/ficheiros são opcionais).
                 </div>
                 <template v-slot:action>
                   <q-btn

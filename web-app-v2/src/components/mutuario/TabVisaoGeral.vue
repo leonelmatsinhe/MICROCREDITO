@@ -22,8 +22,8 @@
             <q-chip v-if="store.customer?.customerPhone" dense outline color="grey-8" icon="phone" style="font-size: 11px">
               {{ store.customer.customerPhone }}
             </q-chip>
-            <q-chip v-if="store.customer?.customerNuit" dense outline color="grey-8" icon="fingerprint" style="font-size: 11px">
-              NUIT: {{ store.customer.customerNuit }}
+            <q-chip dense outline color="grey-8" icon="fingerprint" style="font-size: 11px">
+              NUIT: {{ store.customer?.customerNuit || 'N/D' }}
             </q-chip>
             <q-chip v-if="store.customer?.customerNationalId" dense outline color="grey-8" icon="credit_card" style="font-size: 11px">
               BI: {{ store.customer.customerNationalId }}
@@ -437,7 +437,7 @@ const pendingSteps = computed(() => [
   {
     label: 'Dados KYC obrigatórios',
     ok: store.isKycComplete,
-    detail: store.isKycComplete ? 'BI, NUIT e Rendimentos preenchidos' : `Falta: ${store.kycMissing.join(', ') || '—'}`
+    detail: store.isKycComplete ? 'BI e Rendimentos preenchidos' : `Falta: ${store.kycMissing.join(', ') || '—'}`
   },
   {
     label: 'Garantias',
@@ -458,7 +458,7 @@ const nextPendingAction = computed(() => {
       label: 'Completar dados KYC',
       icon: 'lock_open',
       color: 'deep-orange-9',
-      hint: 'Desembolso bloqueado até preencher BI, NUIT e Rendimentos',
+      hint: 'Desembolso bloqueado até preencher BI e Rendimentos',
       handler: () => emit('go-to-tab', 'docs')
     }
   }

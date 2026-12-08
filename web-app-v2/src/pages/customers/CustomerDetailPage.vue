@@ -218,7 +218,7 @@
                   {{ store.isKycComplete ? 'Completo' : 'Incompleto' }}
                 </q-chip>
               </div>
-              <div class="kpi-ribbon-sub">BI, NUIT e Rendimentos</div>
+              <div class="kpi-ribbon-sub">BI e Rendimentos</div>
             </div>
           </div>
 

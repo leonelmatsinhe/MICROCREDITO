@@ -15,7 +15,7 @@
               <strong>{{ missingRequiredNames }}</strong>
             </div>
             <div class="text-caption text-grey-7 q-mt-xs">
-              Número do BI, NUIT e Rendimentos mensais são obrigatórios no acto da concessão/desembolso. Fotos ou ficheiros são opcionais.
+              Número do BI e Rendimentos mensais são obrigatórios no acto da concessão/desembolso. NUIT (N/D se ausente) e fotos/ficheiros são opcionais.
             </div>
           </div>
         </div>
@@ -56,7 +56,7 @@
             Dados KYC regularizados — Concessão e desembolso habilitados
           </div>
           <div class="text-caption text-grey-8">
-            Número do BI, NUIT e Rendimentos mensais preenchidos. O envio de documentos em foto ou PDF é opcional.
+            Número do BI e Rendimentos mensais preenchidos. NUIT e documentos em foto ou PDF são opcionais.
           </div>
         </div>
       </div>
@@ -70,7 +70,7 @@
           <q-icon name="verified_user" size="18px" color="primary" class="q-mr-xs" />
           Obrigatórios para concessão e desembolso
           <span class="text-caption text-weight-normal text-grey-6 q-ml-sm">
-            (Número do BI, NUIT e Rendimentos mensais)
+            (Número do BI e Rendimentos mensais · NUIT é opcional)
           </span>
         </div>
         <q-badge
@@ -151,6 +151,55 @@
                 label="Atualizar"
                 icon="edit"
                 @click="openKycDataDialog(item.key)"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Card do NUIT (Opcional — não bloqueia o desembolso; mostra N/D se ausente) -->
+        <div class="col-12 col-md-4">
+          <div class="doc-card" :class="hasCustomerNuit ? 'doc-card--ok' : 'doc-card--extra'">
+            <div class="row items-start no-wrap">
+              <q-avatar
+                size="36px"
+                :color="hasCustomerNuit ? 'green-1' : 'grey-2'"
+                :text-color="hasCustomerNuit ? 'positive' : 'grey-7'"
+                class="q-mr-sm"
+              >
+                <q-icon :name="hasCustomerNuit ? 'check_circle' : 'fingerprint'" size="22px" />
+              </q-avatar>
+              <div class="col">
+                <div class="row items-center justify-between no-wrap">
+                  <div class="doc-card__title" :class="hasCustomerNuit ? 'text-green-10' : 'text-grey-9'">NUIT</div>
+                  <q-badge
+                    :color="hasCustomerNuit ? 'positive' : 'grey-6'"
+                    :label="hasCustomerNuit ? 'OK' : 'Opcional'"
+                    rounded
+                    class="text-weight-bold"
+                  />
+                </div>
+                <div class="doc-card__hint q-mt-xs" :class="hasCustomerNuit ? 'text-grey-9 text-weight-bold' : 'text-grey-7 text-weight-bold'">
+                  {{ customerNuitDisplay }}
+                </div>
+              </div>
+            </div>
+            <div
+              class="row items-center justify-between q-mt-md q-pt-sm"
+              :style="hasCustomerNuit ? 'border-top: 1px solid #dcfce7' : 'border-top: 1px solid #e2e8f0'"
+            >
+              <span class="text-caption" :class="hasCustomerNuit ? 'text-positive text-weight-bold' : 'text-grey-6'">
+                <q-icon :name="hasCustomerNuit ? 'task_alt' : 'info'" size="14px" />
+                {{ hasCustomerNuit ? 'Preenchido (opcional)' : 'Não bloqueia o desembolso' }}
+              </span>
+              <q-btn
+                flat
+                dense
+                no-caps
+                size="sm"
+                color="primary"
+                :label="hasCustomerNuit ? 'Atualizar' : 'Preencher'"
+                icon="edit"
+                @click="openKycDataDialog('nuit')"
               />
             </div>
           </div>
@@ -458,7 +507,7 @@
 
         <q-card-section class="q-gutter-md q-pt-md">
           <div class="text-caption text-grey-7">
-            Preencha o Número do BI, NUIT e Rendimentos mensais do mutuário. O envio de fotos ou ficheiros é opcional.
+            Número do BI e Rendimentos mensais são obrigatórios. O NUIT (exibido como N/D se vazio) e o envio de fotos/ficheiros são opcionais.
           </div>
           <q-input
             v-model="kycDataForm.bi"
@@ -469,17 +518,6 @@
             :rules="[val => !!String(val || '').trim() || 'Número do BI é obrigatório']"
           >
             <template v-slot:prepend><q-icon name="badge" size="18px" color="primary" /></template>
-          </q-input>
-
-          <q-input
-            v-model="kycDataForm.nuit"
-            dense
-            outlined
-            label="NUIT *"
-            :autofocus="focusField === 'nuit'"
-            :rules="[val => !!String(val || '').trim() || 'NUIT é obrigatório']"
-          >
-            <template v-slot:prepend><q-icon name="fingerprint" size="18px" color="primary" /></template>
           </q-input>
 
           <q-input
@@ -494,6 +532,16 @@
             :rules="[val => Number(val) > 0 || 'Informe um rendimento mensal superior a zero']"
           >
             <template v-slot:prepend><q-icon name="payments" size="18px" color="primary" /></template>
+          </q-input>
+
+          <q-input
+            v-model="kycDataForm.nuit"
+            dense
+            outlined
+            label="NUIT (Opcional — N/D se não tiver)"
+            :autofocus="focusField === 'nuit'"
+          >
+            <template v-slot:prepend><q-icon name="fingerprint" size="18px" color="grey-7" /></template>
           </q-input>
         </q-card-section>
 
@@ -534,6 +582,8 @@ const focusField = ref('bi')
 const kycDataForm = ref({ bi: '', nuit: '', monthlySalary: null })
 
 const isPJ = computed(() => String(store.customer?.customerType || '').toUpperCase() === 'PJ')
+const hasCustomerNuit = computed(() => String(store.customer?.customerNuit || '').trim().length > 0)
+const customerNuitDisplay = computed(() => String(store.customer?.customerNuit || '').trim() || 'N/D')
 
 function openKycDataDialog(fieldKey = 'bi') {
   focusField.value = fieldKey
@@ -552,10 +602,10 @@ async function saveKycData() {
   const bi = String(kycDataForm.value.bi || '').trim()
   const nuit = String(kycDataForm.value.nuit || '').trim()
   const salary = Number(kycDataForm.value.monthlySalary)
-  if (!bi || !nuit || !Number.isFinite(salary) || salary <= 0) {
+  if (!bi || !Number.isFinite(salary) || salary <= 0) {
     $q.notify({
       type: 'warning',
-      message: 'Preencha Número do BI, NUIT e Rendimentos mensais (> 0).',
+      message: 'Preencha Número do BI e Rendimentos mensais (> 0). O NUIT é opcional.',
       position: 'top'
     })
     return
