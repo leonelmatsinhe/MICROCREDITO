@@ -409,9 +409,20 @@ export const loadLegalDocsData = async (loanId: number): Promise<LegalDocsData |
     where: { loanId },
     order: [["dueDate", "ASC"], ["id", "ASC"]],
   });
-  // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-  const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(companyId);
-  const amortizations = installmentPanification(amorts, forfeit, undefined, { maxLateDays, capPercent });
+  // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+  const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
+    await getLegacyPenaltyParams(companyId);
+  const { loadInstallmentPaymentHistories } = await import("./lateInterestService");
+  const legalPaymentsMap = await loadInstallmentPaymentHistories(
+    amorts.map((a: any) => Number(a.getDataValue ? a.getDataValue("id") : a.id))
+  );
+  const amortizations = installmentPanification(amorts, forfeit, undefined, {
+    maxLateDays,
+    capPercent,
+    graceDays,
+    businessDaysOnly,
+    paymentsByInstallment: legalPaymentsMap,
+  });
   const guarantees: any[] = await GuarateeAssessmentModel.findAll({
     where: { loanId },
     order: [["id", "DESC"]],

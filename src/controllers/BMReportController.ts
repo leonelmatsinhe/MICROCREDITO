@@ -8,7 +8,7 @@ import { LoanModel } from "../database/models/LoanModel";
 import { AmorizationLoanModel } from "../database/models/AmortizationLoanModel";
 import { TranzactionModel } from "../database/models/TranzactionModel";
 import { installmentPanification } from "../utils/calculateLateAmount";
-import { getLegacyPenaltyParams } from "../services/lateInterestService";
+import { getLegacyPenaltyParams, loadInstallmentPaymentHistories } from "../services/lateInterestService";
 
 function formatDateBR(date: any): string {
   if (!date) return "-";
@@ -105,14 +105,17 @@ const getBMReport = async (req: Request, res: Response) => {
       });
 
       const amortList = amortizations.map((a) => a.toJSON() as any);
-      // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-      const { forfeit: forfeitRep, maxLateDays: maxLateRep, capPercent: capRep } =
+      // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+      const { forfeit: forfeitRep, maxLateDays: maxLateRep, capPercent: capRep, graceDays: graceRep, businessDaysOnly: bizRep } =
         await getLegacyPenaltyParams(companyIdNum);
+      const bmPaymentsMap = await loadInstallmentPaymentHistories(
+        amortList.map((a: any) => Number(a.id))
+      );
       const calculatedAmortizations = installmentPanification(
         amortList,
         forfeitRep,
         undefined,
-        { maxLateDays: maxLateRep, capPercent: capRep }
+        { maxLateDays: maxLateRep, capPercent: capRep, graceDays: graceRep, businessDaysOnly: bizRep, paymentsByInstallment: bmPaymentsMap }
       );
 
       // Buscar transações reais do crédito
@@ -391,7 +394,14 @@ const getBMReportExcel = async (req: Request, res: Response) => {
         order: [["dueDate", "ASC"], ["id", "ASC"]],
       });
       const amortList = amortizations.map((a) => a.toJSON() as any);
-      const calculated = installmentPanification(amortList, forfeitLd, undefined, { maxLateDays: maxLateLd, capPercent: capLd });
+      const ldPaymentsMap = await loadInstallmentPaymentHistories(
+        amortList.map((a: any) => Number(a.id))
+      );
+      const calculated = installmentPanification(amortList, forfeitLd, undefined, {
+        maxLateDays: maxLateLd,
+        capPercent: capLd,
+        paymentsByInstallment: ldPaymentsMap,
+      });
       const transactions = await TranzactionModel.findAll({ where: { companyId: companyIdNum, loanId: l.id } });
       const txList = transactions.map((t) => t.toJSON() as any);
       const first = amortList[0];

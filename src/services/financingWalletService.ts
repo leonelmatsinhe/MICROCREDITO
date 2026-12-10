@@ -192,10 +192,18 @@ const loadAggregations = async (companyId: number, walletIds: number[]): Promise
           groupedByLoan.get(loanId)!.list.push(item);
         });
 
+        const { loadInstallmentPaymentHistories } = await import("./lateInterestService");
+        const walletPaymentIds = [...groupedByLoan.values()].flatMap((g) => g.list.map((i: any) => Number(i.id)));
+        const walletPaymentsMap = await loadInstallmentPaymentHistories(walletPaymentIds);
+
         const now = moment();
         const moraByWallet = new Map<number, number>();
         groupedByLoan.forEach(({ walletId, list }) => {
-          const calculated = installmentPanification(list, forfeit, undefined, { maxLateDays, capPercent });
+          const calculated = installmentPanification(list, forfeit, undefined, {
+            maxLateDays,
+            capPercent,
+            paymentsByInstallment: walletPaymentsMap,
+          });
           let loanMora = 0;
           calculated.forEach((inst: any) => {
             const due = moment(inst.dueDate);

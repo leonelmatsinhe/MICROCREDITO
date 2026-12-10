@@ -128,15 +128,16 @@ export const initiateC2BPayment = async (params: {
     throw new Error("Não existe saldo em dívida nesta prestação.");
   }
 
-  // Cálculo de mora oficial
-  const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(companyId);
-  const calculatedInstallment = installmentPanification(
-    [{ ...installment.toJSON(), paidAmount: alreadyPaid }],
-    forfeit,
-    undefined,
-    { maxLateDays, capPercent }
-  )[0];
-  const currentLateInterest = round2(Number(calculatedInstallment?.latePaymentInterest || 0));
+  // Cálculo de mora oficial (motor unificado por períodos)
+  const { getAccruedLateInterest } = await import("./lateInterestService");
+  const lateCalc = await getAccruedLateInterest({
+    amortizationLoanId: Number(amortizationLoanId),
+    installmentValue,
+    paidAmount: alreadyPaid,
+    dueDate: String(installment.dueDate || "").slice(0, 10),
+    companyId,
+  });
+  const currentLateInterest = round2(Number(lateCalc.amount || 0));
   const currentTotalDue = round2(remaining + currentLateInterest);
 
   // Prestação seguinte para eventual troco

@@ -1,5 +1,30 @@
 import moment from "moment";
-import { Installments, } from "../interfaces/Simulator";
+import {
+    calculatePiecewiseLateInterest,
+    PaymentHistoryEntry,
+    PenaltyRule,
+} from "../services/lateInterestService";
+
+export type LateInterestLimits = {
+    maxLateDays?: number | null;
+    capPercent?: number | null;
+    graceDays?: number | null;
+    businessDaysOnly?: boolean | null;
+    /** Histórico de pagamentos confirmados por amortizationLoanId (opcional). */
+    paymentsByInstallment?: Map<number, PaymentHistoryEntry[]> | Record<number, PaymentHistoryEntry[]>;
+};
+
+const resolvePaymentsFor = (
+    installmentId: any,
+    paymentsByInstallment?: Map<number, PaymentHistoryEntry[]> | Record<number, PaymentHistoryEntry[]>
+): PaymentHistoryEntry[] | undefined => {
+    if (!paymentsByInstallment || !installmentId) return undefined;
+    const key = Number(installmentId);
+    if (paymentsByInstallment instanceof Map) {
+        return paymentsByInstallment.get(key);
+    }
+    return paymentsByInstallment[key];
+};
 
 const calculatePendingDays = (installment: any, referenceDate?: any) => {
     const today = referenceDate ? moment(referenceDate).startOf("day") : moment().startOf("day");
@@ -32,7 +57,7 @@ const latePaymentInterest = (
     installment: any,
     fine: number,
     referenceDate?: any,
-    limits?: { maxLateDays?: number | null; capPercent?: number | null }
+    limits?: LateInterestLimits
 ) => {
     const dailyRate = Number(fine || 0) / 100;
 
@@ -41,58 +66,50 @@ const latePaymentInterest = (
         return 0;
     }
 
-    const today = referenceDate ? moment(referenceDate).startOf("day") : moment().startOf("day");
-    const diffDays = moment(today).diff(
-        moment(installment.dueDate),
-        "days"
-    );
-
-    // Calcula juros de mora apenas com atraso positivo (dias efectivos)
-    // Status 1 = totalmente pago (sem juros)
-    // Status 0 = pendente (com juros)
-    // Status -1 = parcialmente pago (com juros sobre o saldo)
-    if (diffDays <= 0 || installment.status === 1) {
+    // Status 1 = totalmente pago (sem juros pendentes)
+    if (Number(installment.status) === 1) {
         return 0;
     }
 
-    // ── LIMITE DE DIAS: mora cessa após maxLateDays dias ──
-    const maxLateDays = Number(limits?.maxLateDays ?? 0) || 0;
-    const days = maxLateDays > 0 ? Math.min(diffDays, maxLateDays) : diffDays;
-    if (days <= 0) {
-        return 0;
-    }
+    const refDateStr = referenceDate
+        ? moment(referenceDate).format("YYYY-MM-DD")
+        : moment().format("YYYY-MM-DD");
+    const dueDateStr = String(installment.dueDate || "").slice(0, 10);
 
-    // ── BASE = SALDO DEVEDOR (pagamento parcial reduz a mora) ──
-    const outstandingBalance = Math.max(
-        0,
-        Math.round((parseFloat(installment.installment) || 0) - (parseFloat(installment.paidAmount) || 0)) * 100
-    ) / 100;
-    if (outstandingBalance <= 0) {
-        return 0;
-    }
+    // Motor unificado por períodos: usado sempre que há histórico de pagamentos
+    // (ou limites completos), garantindo paridade total com o motor V2.
+    const payments = resolvePaymentsFor(installment.id, limits?.paymentsByInstallment);
+    const rule: PenaltyRule = {
+        forfeit_percent: Number(fine || 0),
+        grace_days: Math.max(0, Number(limits?.graceDays ?? 0) || 0),
+        cap_percent: Number(limits?.capPercent ?? 0) > 0 ? Number(limits?.capPercent) : 100,
+        base: "OUTSTANDING_BALANCE",
+        business_days_only: !!limits?.businessDaysOnly,
+        max_late_days: Math.max(0, Number(limits?.maxLateDays ?? 0) || 0),
+    };
 
-    const dailyPenalty = outstandingBalance * dailyRate;
-    let mora = Math.round(dailyPenalty * days * 100) / 100;
+    const result = calculatePiecewiseLateInterest({
+        installmentValue: parseFloat(installment.installment) || 0,
+        paidAmount: parseFloat(installment.paidAmount) || 0,
+        dueDate: dueDateStr,
+        referenceDate: refDateStr,
+        rule,
+        payments,
+    });
 
-    // ── CAP: mora nunca excede capPercent% do saldo devedor ──
-    const capPercent = Number(limits?.capPercent ?? 0) || 0;
-    if (capPercent > 0) {
-        const cap = Math.round(outstandingBalance * (capPercent / 100) * 100) / 100;
-        mora = Math.min(mora, cap);
-    }
-
-    return mora;
+    return result.amount;
 }
 
 /**
- * Panificação com limites de mora. `fineLimits` propaga as regras de
- * invalidação (0 = não aplicar) para todas as prestações.
+ * Panificação com limites de mora e histórico opcional de pagamentos.
+ * `limits` propaga as regras da empresa (dias máximos, cap, carência,
+ * dias úteis) e o histórico de pagamentos para o cálculo por períodos.
  */
 const installmentPanification = (
     installments: any,
     forfeit: number,
     referenceDate?: any,
-    limits?: { maxLateDays?: number | null; capPercent?: number | null }
+    limits?: LateInterestLimits
 ) => {
 
     const installmentPlan: any[] = [];

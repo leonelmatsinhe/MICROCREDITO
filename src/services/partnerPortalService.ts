@@ -87,8 +87,17 @@ const loadMoraByLoan = async (scope: PartnerScope) => {
     grouped.get(loanId)!.push(item);
   });
 
+  const { loadInstallmentPaymentHistories } = await import("./lateInterestService");
+  const partnerPaymentsMap = await loadInstallmentPaymentHistories(
+    installments.map((i: any) => Number(i.id))
+  );
+
   grouped.forEach((list, loanId) => {
-    const calculated = installmentPanification(list, forfeit, undefined, { maxLateDays, capPercent });
+    const calculated = installmentPanification(list, forfeit, undefined, {
+      maxLateDays,
+      capPercent,
+      paymentsByInstallment: partnerPaymentsMap,
+    });
     let generated = 0;
     let overdueCount = 0;
     let maxDays = 0;

@@ -122,33 +122,24 @@ const addTranzactionBulk = async (req: Request, res: Response) => {
       Number(loan.getDataValue("companyId"))
     );
 
-    // Planeamento idêntico ao addTranzaction individual: mora do dia menos a
-    // mora já cobrada em transacções anteriores da mesma prestação.
+    // Planeamento unificado com o motor V2 (por períodos): devolve a mora
+    // líquida devida já descontando moras pagas anteriormente.
+    const { getAccruedLateInterest } = await import("../services/lateInterestService");
     const planned: any[] = [];
     for (const installment of installments) {
       const amortizationLoanId = Number(installment.getDataValue("id"));
-      const calculatedInstallment = installmentPanification(
-        [installment],
-        forfeit,
-        payDate,
-        { maxLateDays, capPercent }
-      )[0];
-      const previousLateInterest = await TranzactionModel.findAll({
-        where: { amortizationLoanId },
-        attributes: ["latePaymentInterest"],
-        raw: true,
-      });
-      const alreadyChargedLate = previousLateInterest.reduce(
-        (sum: number, t: any) => sum + (Number(t.latePaymentInterest) || 0),
-        0
-      );
-      const effectiveLateInterest = Math.max(
-        0,
-        Number(calculatedInstallment?.latePaymentInterest || 0) - alreadyChargedLate
-      );
-
       const installmentValue = Number(installment.getDataValue("installment")) || 0;
       const alreadyPaid = Number(installment.getDataValue("paidAmount")) || 0;
+      const dueDate = String(installment.getDataValue("dueDate") || "").slice(0, 10);
+      const lateCalc = await getAccruedLateInterest({
+        amortizationLoanId,
+        installmentValue,
+        paidAmount: alreadyPaid,
+        dueDate,
+        companyId: Number(loan.getDataValue("companyId")),
+        referenceDate: payDate,
+      });
+      const effectiveLateInterest = Math.max(0, Number(lateCalc.amount) || 0);
       const remaining = Math.max(0, Math.round((installmentValue - alreadyPaid) * 100) / 100);
 
       // Desconto de liquidação antecipada proporcional ao peso desta

@@ -18,7 +18,11 @@ import {
   PaymentAllocationModel,
   CustomerCreditModel,
 } from "../database/models/paymentsV2Models";
-import { getAccruedLateInterest, getLegacyPenaltyParams } from "../services/lateInterestService";
+import {
+  getAccruedLateInterest,
+  getLegacyPenaltyParams,
+  loadInstallmentPaymentHistories,
+} from "../services/lateInterestService";
 import {
   sumChargedLateInterest,
   getInstallmentRemainingComponents,
@@ -341,16 +345,19 @@ const getLoanLateInterest = async (req: Request, res: Response) => {
 
   let totalLateInterest = chargedLateInterest;
   if (Number(loan.status) === 1) {
-    // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-    const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(Number(loan.companyId));
+    // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+    const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
+      await getLegacyPenaltyParams(Number(loan.companyId));
     const pendingInstallments = await AmorizationLoanModel.findAll({
       where: { loanId: id, status: { [Op.ne]: 1 } },
     });
+    const pendingIds = pendingInstallments.map((inst: any) => Number(inst.getDataValue ? inst.getDataValue("id") : inst.id));
+    const paymentsByInstallment = await loadInstallmentPaymentHistories(pendingIds);
     const calculated = installmentPanification(
       pendingInstallments,
       forfeit,
       undefined,
-      { maxLateDays, capPercent }
+      { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment }
     );
     totalLateInterest = calculated.reduce(
       (sum: number, installment: any) => sum + (Number(installment.latePaymentInterest) || 0),
@@ -449,8 +456,8 @@ const getInstallmentQuote = async (req: Request, res: Response) => {
       customerCredit = round2(num((creditRows as any[])[0]?.total));
     } catch { /* tabela ainda não migrada */ }
 
-    const alreadyCharged = await sumChargedLateInterest(id);
-    const lateDue = round2(Math.max(0, late.amount - alreadyCharged));
+    // getAccruedLateInterest já devolve a mora líquida devida (por períodos, descontando moras pagas)
+    const lateDue = round2(Math.max(0, late.amount));
     const total = round2(status === 1 ? 0 : capitalDue + lateDue);
     const netTotal = round2(Math.max(0, total - customerCredit));
 
@@ -489,8 +496,7 @@ const getInstallmentQuote = async (req: Request, res: Response) => {
             companyId,
             referenceDate: payDate,
           });
-          const nlCharged = await sumChargedLateInterest(nextComp.installmentId);
-          nextLateDue = round2(Math.max(0, nl.amount - nlCharged));
+          nextLateDue = round2(Math.max(0, nl.amount));
         }
         nextInstallments.push({
           id: nextComp.installmentId,
@@ -833,9 +839,9 @@ const addTranzaction = async (req: Request, res: Response) => {
         dueDate,
         companyId: loanCompanyId,
         referenceDate: payDate,
+        transaction: t,
       });
-      const alreadyCharged = await sumChargedLateInterest(Number(amortizationLoanId), t);
-      const latePaymentInterest = round2(Math.max(0, late.amount - alreadyCharged));
+      const latePaymentInterest = round2(Math.max(0, late.amount));
 
       // ── 5. VALIDAÇÃO SERVER-SIDE DO VALOR (não confiar no frontend) ──
       const saldoEmFalta = round2(installmentValue - previousPaid);
@@ -986,9 +992,9 @@ const addTranzaction = async (req: Request, res: Response) => {
               dueDate: nextDueDate,
               companyId: loanCompanyId,
               referenceDate: payDate,
+              transaction: t,
             });
-            const nlCharged = await sumChargedLateInterest(nextId, t);
-            nextLateDue = round2(Math.max(0, nl.amount - nlCharged));
+            nextLateDue = round2(Math.max(0, nl.amount));
           }
 
           const nextSlice = await computeInstallmentSlice({

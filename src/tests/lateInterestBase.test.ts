@@ -13,6 +13,7 @@
  */
 import {
   lateInterestOnOutstanding,
+  calculatePiecewiseLateInterest,
   cappedDays,
   PenaltyRule,
 } from "../services/lateInterestService";
@@ -218,6 +219,125 @@ test("prestação paga (status 1) não gera mora", () => {
     { maxLateDays: 0, capPercent: 100 }
   );
   assertEqual(pago[0].latePaymentInterest, 0);
+});
+
+// ── Motor unificado por períodos (calculatePiecewiseLateInterest) ───────────
+console.log("\nMotor unificado por períodos (pagamentos parciais, cêntimos e estornos)");
+
+test("caso real Dorca Missingo: saldo 3070,30 a 1%/dia por 26 dias após 14/11 → 798,28 MZN", () => {
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 13000,
+    paidAmount: 9929.70,
+    dueDate: "2026-10-14",
+    referenceDate: "2026-12-10",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    payments: [
+      { id: 1, paymentDate: "2026-10-14", amount: 10000, latePaymentInterest: 130 },
+      { id: 2, paymentDate: "2026-11-14", amount: 900, latePaymentInterest: 840.30 },
+    ],
+  });
+  assertEqual(res.amount, 798.28, "mora Dorca em 10/12/2026:");
+  assertEqual(res.daysLate, 57, "dias totais desde vencimento:");
+});
+
+test("installmentPanification devolve o mesmo valor exacto (798,28 MZN) com histórico", () => {
+  const dorcaPlan = installmentPanification(
+    [{
+      id: 100,
+      loanId: 100,
+      installmentOrder: 1,
+      accountNumber: 100,
+      amortization: 10000,
+      rateAmount: 3000,
+      installment: 13000,
+      paidAmount: 9929.70,
+      dueDate: "2026-10-14",
+      status: -1,
+    }],
+    1,
+    "2026-12-10",
+    {
+      maxLateDays: 0,
+      capPercent: 100,
+      paymentsByInstallment: {
+        100: [
+          { id: 1, paymentDate: "2026-10-14", amount: 10000, latePaymentInterest: 130 },
+          { id: 2, paymentDate: "2026-11-14", amount: 900, latePaymentInterest: 840.30 },
+        ],
+      },
+    }
+  );
+  assertEqual(dorcaPlan[0].latePaymentInterest, 798.28, "panificação Dorca:");
+});
+
+test("arredondamento preserva cêntimos do saldo (3070,30 sem histórico → 1750,07 e NÃO 1749,90)", () => {
+  const planSemTx = installmentPanification(
+    [{
+      id: 101,
+      loanId: 101,
+      installmentOrder: 1,
+      accountNumber: 101,
+      amortization: 10000,
+      rateAmount: 3000,
+      installment: 13000,
+      paidAmount: 9929.70,
+      dueDate: "2026-10-14",
+      status: -1,
+    }],
+    1,
+    "2026-12-10",
+    { maxLateDays: 0, capPercent: 100 }
+  );
+  assertEqual(planSemTx[0].latePaymentInterest, 1750.07, "3070,30 × 1% × 57:");
+});
+
+test("pagamento parcial que cobre apenas PARTE da mora preserva a mora remanescente", () => {
+  // 10 dias sobre 1000 = 100 de mora; cliente paga 60 (tudo para mora, saldo continua 1000)
+  // restam 40 de mora + 10 dias seguintes sobre 1000 = 100 → total 140
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 0,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-01-21",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    payments: [
+      { id: 1, paymentDate: "2026-01-11", amount: 60, latePaymentInterest: 60 },
+    ],
+  });
+  assertEqual(res.amount, 140, "40 remanescentes + 100 novos:");
+});
+
+test("pagamento parcial elevado não zera a mora dos dias futuros", () => {
+  // 30 dias sobre 10000 = 3000 de mora; em 31/01 paga 12000 (3000 mora + 9000 prestação → saldo 1000)
+  // 10 dias depois sobre saldo 1000 = 100 MZN (não 0!)
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 10000,
+    paidAmount: 9000,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-02-10",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    payments: [
+      { id: 1, paymentDate: "2026-01-31", amount: 12000, latePaymentInterest: 3000 },
+    ],
+  });
+  assertEqual(res.amount, 100, "10 dias × 1% × 1000:");
+});
+
+test("múltiplos pagamentos no mesmo dia somam correctamente a mora paga", () => {
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 200,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-01-21",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    payments: [
+      { id: 1, paymentDate: "2026-01-11", amount: 60, latePaymentInterest: 60 },
+      { id: 2, paymentDate: "2026-01-11", amount: 240, latePaymentInterest: 40 },
+    ],
+  });
+  // Em 11/01: mora era 100, pagou 60+40=100 (zero remanescente), saldo caiu para 800
+  // De 11/01 a 21/01 (10 dias): 800 × 1% × 10 = 80
+  assertEqual(res.amount, 80, "múltiplos pagamentos no mesmo dia:");
 });
 
 // ── Resultado ───────────────────────────────────────────────────────────────

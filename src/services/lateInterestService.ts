@@ -32,6 +32,13 @@ export type PenaltyRule = {
   max_late_days: number;
 };
 
+export type PaymentHistoryEntry = {
+  id?: number;
+  paymentDate: string;
+  amount: number;
+  latePaymentInterest: number;
+};
+
 /**
  * Base de cálculo da mora = SALDO DEVEDOR da prestação (nunca o valor
  * integral quando há pagamento parcial).
@@ -113,12 +120,20 @@ export const getPenaltyRule = async (companyId: number): Promise<PenaltyRule> =>
  */
 export const getLegacyPenaltyParams = async (
   companyId: number
-): Promise<{ forfeit: number; maxLateDays: number; capPercent: number }> => {
+): Promise<{
+  forfeit: number;
+  maxLateDays: number;
+  capPercent: number;
+  graceDays: number;
+  businessDaysOnly: boolean;
+}> => {
   const rule = await getPenaltyRule(companyId);
   return {
     forfeit: rule.forfeit_percent,
     maxLateDays: rule.max_late_days,
     capPercent: rule.cap_percent,
+    graceDays: rule.grace_days,
+    businessDaysOnly: rule.business_days_only,
   };
 };
 
@@ -180,12 +195,173 @@ export const dailyAccrualAmount = (params: {
 };
 
 /**
- * Total de mora ACCRUED (não cobrada) de uma prestação até uma data.
+ * MOTOR UNIFICADO DE MORA POR PERÍODOS (FONTE ÚNICA DE VERDADE)
  *
- * Se existirem accruals até à data de referência, devolve a soma completada
- * com os dias em falta — mas SEMPRE limitada à fórmula sobre o saldo devedor
- * actual (installment − paidAmount). Se não existirem, calcula pela fórmula
- * (compatibilidade com prestações antigas sem accrual diário).
+ * Calcula a mora líquida devida até `referenceDate` respeitando o histórico real
+ * de pagamentos confirmados da prestação:
+ *  - Sem pagamentos: saldo actual × taxa × dias efectivos (cap aplicado).
+ *  - Com 1 ou mais pagamentos parciais: acumula a mora período a período sobre o
+ *    saldo que vigorava em cada intervalo (vencimento → pag. 1 → pag. 2 → ... → hoje),
+ *    abatendo a mora paga em cada pagamento.
+ *  - Após o último pagamento, qualquer excesso histórico de mora paga não reduz a
+ *    mora futura: os dias seguintes incidem normalmente sobre o saldo devedor actual.
+ *  - Pagamentos que cobriram apenas parte da mora acumulada preservam a mora
+ *    remanescente para os períodos seguintes.
+ *  - Pagamentos estornados (REVERSED) devem ser filtrados antes de chamar esta função.
+ */
+export const calculatePiecewiseLateInterest = (params: {
+  installmentValue: number;
+  paidAmount: number;
+  dueDate: string;
+  referenceDate: string;
+  rule: PenaltyRule;
+  payments?: PaymentHistoryEntry[];
+}): { amount: number; daysLate: number } => {
+  const { installmentValue, paidAmount, dueDate, referenceDate, rule } = params;
+  const instVal = round2(num(installmentValue));
+  const paidVal = round2(num(paidAmount));
+
+  if (rule.forfeit_percent <= 0) {
+    return { amount: 0, daysLate: 0 };
+  }
+
+  const ref = String(referenceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const due = String(dueDate || "").slice(0, 10);
+  const totalDaysLate = cappedDays(effectiveLateDays(due, ref, rule), rule);
+  if (totalDaysLate <= 0) {
+    return { amount: 0, daysLate: 0 };
+  }
+
+  const currentOutstanding = outstandingBase(instVal, paidVal);
+  if (currentOutstanding <= 0) {
+    return { amount: 0, daysLate: 0 };
+  }
+
+  const validPayments = (params.payments || [])
+    .filter((p) => {
+      const pDate = String(p?.paymentDate || "").slice(0, 10);
+      return pDate && pDate <= ref;
+    })
+    .sort((a, b) => {
+      const d = String(a.paymentDate).slice(0, 10).localeCompare(String(b.paymentDate).slice(0, 10));
+      if (d !== 0) return d;
+      return (Number(a.id) || 0) - (Number(b.id) || 0);
+    });
+
+  // Sem histórico de pagamentos → fórmula directa sobre o saldo devedor actual
+  if (validPayments.length === 0) {
+    return {
+      amount: lateInterestOnOutstanding({
+        installmentValue: instVal,
+        paidAmount: paidVal,
+        daysLate: totalDaysLate,
+        rule,
+      }),
+      daysLate: totalDaysLate,
+    };
+  }
+
+  // Determina quanto de cada pagamento abateu a prestação (principal + juros):
+  // No modelo V2, tranzactions.amount inclui a mora (payAmount), logo o abatimento
+  // na prestação é max(0, amount - latePaymentInterest). Em registos legados onde
+  // amount já excluía a mora, a soma de amount bate com paidVal.
+  const sumNet = round2(
+    validPayments.reduce((s, p) => s + Math.max(0, round2(num(p.amount) - num(p.latePaymentInterest))), 0)
+  );
+  const sumGross = round2(validPayments.reduce((s, p) => s + Math.max(0, round2(num(p.amount))), 0));
+  const useGrossAsApplied =
+    paidVal > 0 && Math.abs(sumGross - paidVal) + 0.05 < Math.abs(sumNet - paidVal);
+
+  const dailyRate = rule.forfeit_percent / 100;
+  let runningPaid = 0;
+  let prevEffDays = 0;
+  let unpaidLate = 0;
+
+  for (const p of validPayments) {
+    const pDate = String(p.paymentDate).slice(0, 10);
+    const evEffDays = cappedDays(effectiveLateDays(due, pDate, rule), rule);
+    const deltaDays = Math.max(0, evEffDays - prevEffDays);
+
+    if (deltaDays > 0) {
+      const balanceBefore = outstandingBase(instVal, runningPaid);
+      if (balanceBefore > 0) {
+        unpaidLate = round2(unpaidLate + balanceBefore * dailyRate * deltaDays);
+      }
+      prevEffDays = evEffDays;
+    }
+
+    const latePaid = round2(Math.max(0, num(p.latePaymentInterest)));
+    unpaidLate = round2(unpaidLate - latePaid);
+
+    const appliedToInstallment = useGrossAsApplied
+      ? round2(Math.max(0, num(p.amount)))
+      : round2(Math.max(0, num(p.amount) - latePaid));
+    runningPaid = round2(runningPaid + appliedToInstallment);
+  }
+
+  // Após o último pagamento, qualquer crédito histórico de mora não pode anular
+  // a mora dos dias futuros sobre o saldo remanescente.
+  unpaidLate = Math.max(0, unpaidLate);
+
+  // Período aberto final: do último pagamento até à data de referência, usando
+  // sempre o saldo devedor actual exacto (installmentValue − paidAmount).
+  const remainingDays = Math.max(0, totalDaysLate - prevEffDays);
+  if (remainingDays > 0) {
+    unpaidLate = round2(unpaidLate + currentOutstanding * dailyRate * remainingDays);
+  }
+
+  const cap = round2(currentOutstanding * (rule.cap_percent / 100));
+  const finalAmount = round2(Math.min(Math.max(0, unpaidLate), cap));
+  return { amount: finalAmount, daysLate: totalDaysLate };
+};
+
+/**
+ * Carrega em lote o histórico de pagamentos CONFIRMADOS (exclui REVERSED) de
+ * um conjunto de prestações, ordenado cronologicamente.
+ */
+export const loadInstallmentPaymentHistories = async (
+  amortizationLoanIds: number[],
+  transaction?: any
+): Promise<Map<number, PaymentHistoryEntry[]>> => {
+  const map = new Map<number, PaymentHistoryEntry[]>();
+  const uniqueIds = [...new Set(amortizationLoanIds.map((id) => Number(id)).filter((id) => id > 0))];
+  if (uniqueIds.length === 0) return map;
+
+  try {
+    const placeholders = uniqueIds.map(() => "?").join(",");
+    const [rows]: any = await db.query(
+      `SELECT id, amortizationLoanId, paymentDate, amount, latePaymentInterest
+         FROM tranzactions
+        WHERE amortizationLoanId IN (${placeholders})
+          AND COALESCE(status, 'CONFIRMED') <> 'REVERSED'
+        ORDER BY paymentDate ASC, id ASC`,
+      {
+        replacements: uniqueIds,
+        ...(transaction ? { transaction } : {}),
+      }
+    );
+    for (const r of (rows as any[]) || []) {
+      const key = Number(r.amortizationLoanId);
+      const list = map.get(key) || [];
+      list.push({
+        id: Number(r.id) || 0,
+        paymentDate: String(r.paymentDate || "").slice(0, 10),
+        amount: num(r.amount),
+        latePaymentInterest: num(r.latePaymentInterest),
+      });
+      map.set(key, list);
+    }
+  } catch { /* fallback silencioso: devolve mapa vazio */ }
+
+  return map;
+};
+
+/**
+ * Total de mora líquida devida (não paga) de uma prestação até uma data.
+ *
+ * Usa o motor unificado por períodos (calculatePiecewiseLateInterest) com o
+ * histórico de pagamentos confirmados da prestação — garantindo consistência
+ * total entre Plano de Amortização, Extracto, Quote e Pagamento.
  */
 export const getAccruedLateInterest = async (params: {
   amortizationLoanId: number;
@@ -194,60 +370,37 @@ export const getAccruedLateInterest = async (params: {
   dueDate: string;
   companyId: number;
   referenceDate?: string;
-}): Promise<{ amount: number; daysLate: number; source: "accruals" | "formula" }> => {
-  const { amortizationLoanId, installmentValue, paidAmount, dueDate, companyId, referenceDate } = params;
+  transaction?: any;
+}): Promise<{ amount: number; daysLate: number; source: "piecewise" | "accruals" | "formula" }> => {
+  const {
+    amortizationLoanId,
+    installmentValue,
+    paidAmount,
+    dueDate,
+    companyId,
+    referenceDate,
+    transaction,
+  } = params;
   const ref = String(referenceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const rule = await getPenaltyRule(companyId);
 
-  // 1) Tenta pela tabela de accruals (fonte oficial do V2)
-  try {
-    const [rows]: any = await db.query(
-      `SELECT SUM(amount) AS total, COUNT(*) AS n
-         FROM late_accruals
-        WHERE amortization_loan_id = ? AND status = 'ACCRUED'
-          AND accrual_date <= ?`,
-      { replacements: [amortizationLoanId, ref] }
-    );
-    const row = (rows as any[])[0] || {};
-    const nAccruals = Number(row.n) || 0;
-    if (nAccruals > 0) {
-      let total = num(row.total);
-      // Cada linha de late_accruals representa UM dia (coluna days = 1).
-      // O n.º de dias já cobertos é portanto COUNT(*), nunca MAX(days) — ler
-      // MAX(days) dava sempre 1 e voltava a completar todos os dias por
-      // fórmula, duplicando a mora cobrada.
-      const maxDays = nAccruals;
-      const daysLate = cappedDays(effectiveLateDays(dueDate, ref, rule), rule);
-      if (daysLate > maxDays) {
-        const baseAmount = outstandingBase(installmentValue, paidAmount);
-        const daily = round2(baseAmount * (rule.forfeit_percent / 100));
-        total = round2(total + daily * (daysLate - maxDays));
-      }
-      // REGRA DO SALDO DEVEDOR: o acumulado histórico nunca pode exceder a
-      // mora calculada sobre o saldo devedor ACTUAL da prestação. Assim que o
-      // cliente paga parte da prestação, a base (e a mora exigível) desce —
-      // mesmo que os accruals antigos tenham sido gerados sobre um valor maior.
-      const maxAllowed = lateInterestOnOutstanding({
-        installmentValue,
-        paidAmount,
-        daysLate,
-        rule,
-      });
-      return {
-        amount: Math.min(round2(total), maxAllowed),
-        daysLate,
-        source: "accruals",
-      };
-    }
-  } catch { /* tabela ausente → fórmula */ }
+  const histories = await loadInstallmentPaymentHistories([Number(amortizationLoanId)], transaction);
+  const payments = histories.get(Number(amortizationLoanId)) || [];
 
-  // 2) Fórmula ao vivo (legado compatível)
-  const rawDays = effectiveLateDays(dueDate, ref, rule);
-  const daysLate = cappedDays(rawDays, rule);
-  if (daysLate <= 0) return { amount: 0, daysLate: 0, source: "formula" };
-  // Base = SALDO DEVEDOR (nunca a prestação integral com pagamento parcial)
-  const amount = lateInterestOnOutstanding({ installmentValue, paidAmount, daysLate, rule });
-  return { amount, daysLate, source: "formula" };
+  const result = calculatePiecewiseLateInterest({
+    installmentValue,
+    paidAmount,
+    dueDate,
+    referenceDate: ref,
+    rule,
+    payments,
+  });
+
+  return {
+    amount: result.amount,
+    daysLate: result.daysLate,
+    source: "piecewise",
+  };
 };
 
 /**

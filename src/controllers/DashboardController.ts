@@ -8,7 +8,7 @@ import { DebtModel } from "../database/models/DebtModel";
 import { UserModel } from "../database/models/UserModel";
 import { CustomerModel } from "../database/models/CustomerModel";
 import { installmentPanification } from "../utils/calculateLateAmount";
-import { getLegacyPenaltyParams } from "../services/lateInterestService";
+import { getLegacyPenaltyParams, loadInstallmentPaymentHistories } from "../services/lateInterestService";
 import { getRealDisbursementBalance, getWalletTotalsSummary, getWalletsWithAnalytics } from "../services/financingWalletService";
 import { getWalletTotals } from "../services/treasuryService";
 
@@ -166,15 +166,19 @@ export const getDashboardOverview = async (req: Request, res: Response) => {
     };
 
     // Parâmetros de penalização de mora da empresa
-    const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(companyIdNum);
+    const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
+      await getLegacyPenaltyParams(companyIdNum);
 
     // Prestações em aberto (0 = pendente, -1 = parcial)
     const openInstallments = amortizations.filter((a: any) => [0, -1].includes(Number(a.status)));
+    const dashPaymentsMap = await loadInstallmentPaymentHistories(
+      openInstallments.map((a: any) => Number(a.id))
+    );
     const calculatedInstallments = installmentPanification(
       openInstallments,
       forfeit,
       undefined,
-      { maxLateDays, capPercent }
+      { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment: dashPaymentsMap }
     );
 
     // Identificar atrasos e escalões de mora (Aging)

@@ -9,7 +9,7 @@ import { UserModel } from "../database/models/UserModel";
 import { TranzactionModel } from "../database/models/TranzactionModel";
 import { Op } from "sequelize";
 import { installmentPanification, totalsOfInstallments } from "../utils/calculateLateAmount";
-import { getLegacyPenaltyParams } from "../services/lateInterestService";
+import { getLegacyPenaltyParams, loadInstallmentPaymentHistories } from "../services/lateInterestService";
 import { validateCapacityRule } from "../utils/capacityRule";
 import { actorFromRequest, gestorScopeWhere } from "../utils/requestActor";
 import {
@@ -203,15 +203,9 @@ const getLoanAmortization = async (req: Request, res: Response) => {
   if (!loan) {
     return res.status(404).json({ success: false, message: "Crédito não encontrado." });
   }
-  // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-  const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(
+  // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+  const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = await getLegacyPenaltyParams(
     Number(loan.getDataValue("companyId"))
-  );
-  const installments = installmentPanification(
-    loans,
-    forfeit,
-    undefined,
-    { maxLateDays, capPercent }
   );
   const installmentIds = loans.map((item: any) => item.id);
   const paidLateInterest: any[] = installmentIds.length > 0
@@ -221,7 +215,7 @@ const getLoanAmortization = async (req: Request, res: Response) => {
         status: { [Op.ne]: "REVERSED" },
       },
       attributes: ["id", "amortizationLoanId", "amount", "latePaymentInterest", "paymentDate"],
-      order: [["id", "ASC"]],
+      order: [["paymentDate", "ASC"], ["id", "ASC"]],
       raw: true,
     })
     : [];
@@ -230,6 +224,18 @@ const getLoanAmortization = async (req: Request, res: Response) => {
     const key = Number(item.amortizationLoanId);
     (transactionsByInstallment[key] ||= []).push(item);
   });
+  const installments = installmentPanification(
+    loans,
+    forfeit,
+    undefined,
+    {
+      maxLateDays,
+      capPercent,
+      graceDays,
+      businessDaysOnly,
+      paymentsByInstallment: transactionsByInstallment,
+    }
+  );
   installments.forEach((item: any) => {
     const key = Number(item.id);
     const transactions = transactionsByInstallment[key] || [];
@@ -1041,7 +1047,10 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
         status: { [Op.ne]: "REVERSED" },
       },
       attributes: [
+        "id",
         "loanId",
+        "amortizationLoanId",
+        "paymentDate",
         "amount",
         "interestRateAmount",
         "latePaymentInterest",
@@ -1051,8 +1060,13 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       raw: true,
     })) as any[];
     const txByLoan: Record<number, any[]> = {};
+    const txByInstallment: Record<number, any[]> = {};
     transactions.forEach((t: any) => {
       (txByLoan[Number(t.loanId)] = txByLoan[Number(t.loanId)] || []).push(t);
+      if (t.amortizationLoanId) {
+        const aId = Number(t.amortizationLoanId);
+        (txByInstallment[aId] = txByInstallment[aId] || []).push(t);
+      }
     });
 
     // Prestações por crédito (para dívida restante, progresso e vencimentos).
@@ -1069,8 +1083,9 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       (amortByLoan[Number(a.loanId)] = amortByLoan[Number(a.loanId)] || []).push(a);
     });
 
-    // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-    const { forfeit, maxLateDays, capPercent } = await getLegacyPenaltyParams(companyIdNum);
+    // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+    const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
+      await getLegacyPenaltyParams(companyIdNum);
 
     const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -1079,7 +1094,13 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       const customer = customerMap[String(loan.accountNumber)] || null;
       const txs = txByLoan[Number(loan.id)] || [];
       const amorts = amortByLoan[Number(loan.id)] || [];
-      const calculatedAmorts = installmentPanification(amorts, forfeit, undefined, { maxLateDays, capPercent });
+      const calculatedAmorts = installmentPanification(amorts, forfeit, undefined, {
+        maxLateDays,
+        capPercent,
+        graceDays,
+        businessDaysOnly,
+        paymentsByInstallment: txByInstallment,
+      });
 
       const sum = (rows: any[], field: string) =>
         rows.reduce((acc: number, r: any) => acc + (Number(r[field]) || 0), 0);
@@ -1374,9 +1395,14 @@ const loanDetail = async (req: Request, res: Response) => {
     let moraGerada = 0;
     let proximoVencimento: string | null = null;
     const penaltyParams = await getLegacyPenaltyParams(companyId);
+    const prestacaoIds = (prestacoes || []).map((p: any) => Number(p.id)).filter((n: number) => n > 0);
+    const detailPaymentsMap = await loadInstallmentPaymentHistories(prestacaoIds);
     const plan = installmentPanification(prestacoes || [], penaltyParams.forfeit, undefined, {
       maxLateDays: penaltyParams.maxLateDays,
       capPercent: penaltyParams.capPercent,
+      graceDays: penaltyParams.graceDays,
+      businessDaysOnly: penaltyParams.businessDaysOnly,
+      paymentsByInstallment: detailPaymentsMap,
     });
     (plan || []).forEach((item: any) => {
       const falta = Math.max(0, toNumber(item.installment) - toNumber(item.paidAmount));

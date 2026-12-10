@@ -73,19 +73,29 @@ export const getCustomerDashboard = async (req: Request, res: Response) => {
         order: [["dueDate", "ASC"], ["id", "ASC"]],
       });
 
-      // MESMA FONTE DE VERDADE do Admin/Gestor (/api/loan/amortization): enriquece
-      // cada prestação com paidAmount, remainingBalance, lateDays e latePaymentInterest
-      // (mora = prestação × (forfeit/100) × dias em atraso).
-      const installmentList = installmentPanification(installments, forfeit, undefined, { maxLateDays, capPercent });
       const installmentIds = installments.map((item: any) => item.id);
       const paidTransactions: any[] = installmentIds.length > 0
         ? await TranzactionModel.findAll({
-          where: { amortizationLoanId: { [Op.in]: installmentIds } },
+          where: {
+            amortizationLoanId: { [Op.in]: installmentIds },
+            status: { [Op.ne]: "REVERSED" },
+          },
           attributes: ["id", "amortizationLoanId", "amount", "latePaymentInterest", "paymentDate"],
-          order: [["id", "ASC"]],
+          order: [["paymentDate", "ASC"], ["id", "ASC"]],
           raw: true,
         })
         : [];
+      const portalPaymentsByInstallment: Record<number, any[]> = {};
+      paidTransactions.forEach((tx: any) => {
+        const k = Number(tx.amortizationLoanId);
+        (portalPaymentsByInstallment[k] ||= []).push(tx);
+      });
+      // MESMA FONTE DE VERDADE do Admin/Gestor (/api/loan/amortization): motor unificado por períodos
+      const installmentList = installmentPanification(installments, forfeit, undefined, {
+        maxLateDays,
+        capPercent,
+        paymentsByInstallment: portalPaymentsByInstallment,
+      });
       const chargedLateByInstallment: Record<number, { interest: number; days: number; date: string | null; paid: number; value: number }> = {};
       paidTransactions.forEach((tx: any) => {
         const item = installments.find((entry: any) => Number(entry.id) === Number(tx.amortizationLoanId));

@@ -9,7 +9,7 @@ import { CustomerModel } from "../database/models/CustomerModel";
 import { CompanyModel } from "../database/models/CompanyModel";
 import { TranzactionModel } from "../database/models/TranzactionModel";
 import { installmentPanification } from "../utils/calculateLateAmount";
-import { getLegacyPenaltyParams } from "../services/lateInterestService";
+import { getLegacyPenaltyParams, loadInstallmentPaymentHistories } from "../services/lateInterestService";
 import { enqueueDisbursementSms } from "../services/SmsGatewayService";
 import { formatDateMZ } from "../utils/dateFormatMZ";
 import { evaluateKyc } from "../utils/kycDocuments";
@@ -714,6 +714,12 @@ const getInstallmentsControl = async (req: Request, res: Response) => {
       });
     }
 
+    // 4.b Histórico de pagamentos confirmados para prestações em aberto (motor unificado por períodos)
+    const openAmortIds = amortizations
+      .filter((a: any) => Number(a.status) !== 1)
+      .map((a: any) => Number(a.id));
+    const openPaymentsByInstallment = await loadInstallmentPaymentHistories(openAmortIds);
+
     // 5. Panificação por crédito (mora diária e saldo são calculados por empréstimo)
     const amortByLoan: Record<number, any[]> = {};
     amortizations.forEach((a: any) => {
@@ -724,7 +730,11 @@ const getInstallmentsControl = async (req: Request, res: Response) => {
     today.setHours(0, 0, 0, 0);
     const result: any[] = [];
     for (const loan of loans) {
-      const plan = installmentPanification(amortByLoan[Number(loan.id)] || [], forfeit, undefined, { maxLateDays, capPercent });
+      const plan = installmentPanification(amortByLoan[Number(loan.id)] || [], forfeit, undefined, {
+        maxLateDays,
+        capPercent,
+        paymentsByInstallment: openPaymentsByInstallment,
+      });
       // Mesma ordem de resolução usada historicamente no frontend: conta → id
       const customer =
         customerByAccount[String(loan.accountNumber)] ||
