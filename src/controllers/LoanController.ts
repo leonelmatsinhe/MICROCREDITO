@@ -1075,13 +1075,18 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
     // do valor de cada prestação em aberto (status 0/-1), deduzindo o pago.
     const amortizations: any[] = (await AmorizationLoanModel.findAll({
       where: { loanId: { [Op.in]: loanIds } },
-      attributes: ["loanId", "amortization", "rateAmount", "installment", "paidAmount", "status", "dueDate"],
+      attributes: ["id", "loanId", "amortization", "rateAmount", "installment", "paidAmount", "status", "dueDate"],
       raw: true,
     })) as any[];
     const amortByLoan: Record<number, any[]> = {};
     amortizations.forEach((a: any) => {
       (amortByLoan[Number(a.loanId)] = amortByLoan[Number(a.loanId)] || []).push(a);
     });
+
+    const openOverviewAmortIds = amortizations
+      .filter((a: any) => Number(a.status) !== 1)
+      .map((a: any) => Number(a.id));
+    const overviewPaymentsMap = await loadInstallmentPaymentHistories(openOverviewAmortIds);
 
     // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
     const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
@@ -1099,7 +1104,7 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
         capPercent,
         graceDays,
         businessDaysOnly,
-        paymentsByInstallment: txByInstallment,
+        paymentsByInstallment: overviewPaymentsMap,
       });
 
       const sum = (rows: any[], field: string) =>
