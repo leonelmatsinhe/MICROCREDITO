@@ -730,10 +730,17 @@ const getInstallmentsControl = async (req: Request, res: Response) => {
     today.setHours(0, 0, 0, 0);
     const result: any[] = [];
     for (const loan of loans) {
+      const loanMoraFreeze = {
+        loanStatus: Number(loan.status),
+        moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+        moraFrozenMode: loan.moraFrozenMode || null,
+        moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+      };
       const plan = installmentPanification(amortByLoan[Number(loan.id)] || [], forfeit, undefined, {
         maxLateDays,
         capPercent,
         paymentsByInstallment: openPaymentsByInstallment,
+        moraFreeze: loanMoraFreeze,
       });
       // Mesma ordem de resolução usada historicamente no frontend: conta → id
       const customer =

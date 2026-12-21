@@ -340,6 +340,60 @@ test("múltiplos pagamentos no mesmo dia somam correctamente a mora paga", () =>
   assertEqual(res.amount, 80, "múltiplos pagamentos no mesmo dia:");
 });
 
+test("paragem de mora (FREEZE) congela os juros na data de corte", () => {
+  // Vence 01/01, congelada em 11/01 (10 dias sobre 1000 a 1%/dia = 100 MZN).
+  // Mesmo consultando em 01/03 (59 dias depois), a mora continua exactamente 100 MZN.
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 0,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-03-01",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    moraFreeze: { moraFrozen: true, moraFrozenMode: "FREEZE", moraFrozenAt: "2026-01-11" },
+  });
+  assertEqual(res.amount, 100, "mora congelada na data de corte:");
+  assertEqual(res.daysLate, 10, "dias congelados:");
+});
+
+test("paragem de mora com perdão (WAIVE) zera toda a mora", () => {
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 0,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-03-01",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    moraFreeze: { moraFrozen: true, moraFrozenMode: "WAIVE", moraFrozenAt: "2026-01-11" },
+  });
+  assertEqual(res.amount, 0, "mora perdoada:");
+  assertEqual(res.daysLate, 0, "dias zerados:");
+});
+
+test("saneamento/abate definitivo (WRITE_OFF / status 4) zera toda a mora", () => {
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 0,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-03-01",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    moraFreeze: { loanStatus: 4, moraFrozen: true, moraFrozenMode: "WRITE_OFF", moraFrozenAt: "2026-01-11" },
+  });
+  assertEqual(res.amount, 0, "mora saneada:");
+});
+
+test("pagamento após congelamento (FREEZE) abate a mora congelada sem gerar novos juros", () => {
+  // 10 dias até 11/01 = 100 MZN congelados; em 20/02 cliente paga 40 MZN de mora → restam 60 MZN
+  const res = calculatePiecewiseLateInterest({
+    installmentValue: 1000,
+    paidAmount: 0,
+    dueDate: "2026-01-01",
+    referenceDate: "2026-03-01",
+    rule: rule({ forfeit_percent: 1, cap_percent: 100 }),
+    payments: [{ id: 1, paymentDate: "2026-02-20", amount: 40, latePaymentInterest: 40 }],
+    moraFreeze: { moraFrozen: true, moraFrozenMode: "FREEZE", moraFrozenAt: "2026-01-11" },
+  });
+  assertEqual(res.amount, 60, "mora remanescente após pagamento pós-congelamento:");
+});
+
 // ── Resultado ───────────────────────────────────────────────────────────────
 console.log(`\n${passed} passaram, ${failed} falharam`);
 if (failed > 0) {

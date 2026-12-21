@@ -199,10 +199,18 @@ const getLoanAmortization = async (req: Request, res: Response) => {
     ],
   });
 
-  const loan = await LoanModel.findByPk(id, { attributes: ["companyId"] });
+  const loan = await LoanModel.findByPk(id, {
+    attributes: ["companyId", "status", "moraFrozen", "moraFrozenMode", "moraFrozenAt"],
+  });
   if (!loan) {
     return res.status(404).json({ success: false, message: "Crédito não encontrado." });
   }
+  const loanMoraFreeze = {
+    loanStatus: Number(loan.getDataValue("status")),
+    moraFrozen: Boolean(loan.getDataValue("moraFrozen")),
+    moraFrozenMode: loan.getDataValue("moraFrozenMode") || null,
+    moraFrozenAt: loan.getDataValue("moraFrozenAt") ? String(loan.getDataValue("moraFrozenAt")).slice(0, 10) : null,
+  };
   // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
   const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = await getLegacyPenaltyParams(
     Number(loan.getDataValue("companyId"))
@@ -234,6 +242,7 @@ const getLoanAmortization = async (req: Request, res: Response) => {
       graceDays,
       businessDaysOnly,
       paymentsByInstallment: transactionsByInstallment,
+      moraFreeze: loanMoraFreeze,
     }
   );
   installments.forEach((item: any) => {
@@ -1099,12 +1108,19 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       const customer = customerMap[String(loan.accountNumber)] || null;
       const txs = txByLoan[Number(loan.id)] || [];
       const amorts = amortByLoan[Number(loan.id)] || [];
+      const loanMoraFreeze = {
+        loanStatus: Number(plain.status),
+        moraFrozen: Boolean(plain.moraFrozen),
+        moraFrozenMode: plain.moraFrozenMode || null,
+        moraFrozenAt: plain.moraFrozenAt ? String(plain.moraFrozenAt).slice(0, 10) : null,
+      };
       const calculatedAmorts = installmentPanification(amorts, forfeit, undefined, {
         maxLateDays,
         capPercent,
         graceDays,
         businessDaysOnly,
         paymentsByInstallment: overviewPaymentsMap,
+        moraFreeze: loanMoraFreeze,
       });
 
       const sum = (rows: any[], field: string) =>
@@ -1150,6 +1166,10 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
 
         if (status === 1) {
           paidInstallments += 1;
+          return;
+        }
+        if (status === 2 || Number(plain.status) === 4) {
+          // Saneado / incobrável (write-off): não entra no saldo activo nem em atraso
           return;
         }
 
@@ -1402,12 +1422,19 @@ const loanDetail = async (req: Request, res: Response) => {
     const penaltyParams = await getLegacyPenaltyParams(companyId);
     const prestacaoIds = (prestacoes || []).map((p: any) => Number(p.id)).filter((n: number) => n > 0);
     const detailPaymentsMap = await loadInstallmentPaymentHistories(prestacaoIds);
+    const detailMoraFreeze = {
+      loanStatus: Number(loan.status),
+      moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+      moraFrozenMode: loan.moraFrozenMode || null,
+      moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+    };
     const plan = installmentPanification(prestacoes || [], penaltyParams.forfeit, undefined, {
       maxLateDays: penaltyParams.maxLateDays,
       capPercent: penaltyParams.capPercent,
       graceDays: penaltyParams.graceDays,
       businessDaysOnly: penaltyParams.businessDaysOnly,
       paymentsByInstallment: detailPaymentsMap,
+      moraFreeze: detailMoraFreeze,
     });
     (plan || []).forEach((item: any) => {
       const falta = Math.max(0, toNumber(item.installment) - toNumber(item.paidAmount));
@@ -1417,6 +1444,9 @@ const loanDetail = async (req: Request, res: Response) => {
 
       if (status === 1) {
         pagas += 1;
+        return;
+      }
+      if (status === 2 || Number(loan.status) === 4) {
         return;
       }
       saldoDevedor += falta;
@@ -1454,6 +1484,18 @@ const loanDetail = async (req: Request, res: Response) => {
           finalDueDate: loan.finalDueDate || null,
           creditManager: loan.creditManager || null,
           walletId: Number(loan.walletId) || null,
+          moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+          moraFrozenMode: loan.moraFrozenMode || null,
+          moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+          moraFrozenReason: loan.moraFrozenReason || null,
+          moraFrozenNote: loan.moraFrozenNote || null,
+          moraFrozenByName: loan.moraFrozenByName || null,
+          writtenOffAt: loan.writtenOffAt || null,
+          writtenOffAmount: loan.writtenOffAmount != null ? round2(toNumber(loan.writtenOffAmount)) : null,
+          writtenOffMora: loan.writtenOffMora != null ? round2(toNumber(loan.writtenOffMora)) : null,
+          writtenOffReason: loan.writtenOffReason || null,
+          writtenOffNote: loan.writtenOffNote || null,
+          writtenOffByName: loan.writtenOffByName || null,
         },
         cliente: cliente
           ? {

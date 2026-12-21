@@ -353,11 +353,17 @@ const getLoanLateInterest = async (req: Request, res: Response) => {
     });
     const pendingIds = pendingInstallments.map((inst: any) => Number(inst.getDataValue ? inst.getDataValue("id") : inst.id));
     const paymentsByInstallment = await loadInstallmentPaymentHistories(pendingIds);
+    const loanMoraFreeze = {
+      loanStatus: Number(loan.status),
+      moraFrozen: Boolean(Number((loan as any).moraFrozen) === 1 || (loan as any).moraFrozen === true),
+      moraFrozenMode: (loan as any).moraFrozenMode || null,
+      moraFrozenAt: (loan as any).moraFrozenAt ? String((loan as any).moraFrozenAt).slice(0, 10) : null,
+    };
     const calculated = installmentPanification(
       pendingInstallments,
       forfeit,
       undefined,
-      { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment }
+      { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment, moraFreeze: loanMoraFreeze }
     );
     totalLateInterest = calculated.reduce(
       (sum: number, installment: any) => sum + (Number(installment.latePaymentInterest) || 0),

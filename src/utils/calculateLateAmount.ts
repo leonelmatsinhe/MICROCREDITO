@@ -1,6 +1,8 @@
 import moment from "moment";
 import {
     calculatePiecewiseLateInterest,
+    MoraFreezeConfig,
+    normalizeMoraFreeze,
     PaymentHistoryEntry,
     PenaltyRule,
 } from "../services/lateInterestService";
@@ -12,6 +14,35 @@ export type LateInterestLimits = {
     businessDaysOnly?: boolean | null;
     /** Histórico de pagamentos confirmados por amortizationLoanId (opcional). */
     paymentsByInstallment?: Map<number, PaymentHistoryEntry[]> | Record<number, PaymentHistoryEntry[]>;
+    /** Configuração de paragem de mora de um único crédito (opcional). */
+    moraFreeze?: MoraFreezeConfig | null;
+    /** Mapa de paragem de mora por loanId (para cálculos em lote). */
+    moraFreezeByLoan?: Map<number, MoraFreezeConfig> | Record<number, MoraFreezeConfig>;
+};
+
+const resolveMoraFreezeFor = (
+    installment: any,
+    limits?: LateInterestLimits
+): MoraFreezeConfig | null => {
+    if (limits?.moraFreeze) return limits.moraFreeze;
+    const loanId = Number(installment?.loanId || 0);
+    if (loanId > 0 && limits?.moraFreezeByLoan) {
+        if (limits.moraFreezeByLoan instanceof Map) {
+            const found = limits.moraFreezeByLoan.get(loanId);
+            if (found) return found;
+        } else if (limits.moraFreezeByLoan[loanId]) {
+            return limits.moraFreezeByLoan[loanId];
+        }
+    }
+    if (installment?.moraFrozen !== undefined || installment?.moraFrozenMode !== undefined) {
+        return {
+            moraFrozen: installment.moraFrozen,
+            moraFrozenMode: installment.moraFrozenMode,
+            moraFrozenAt: installment.moraFrozenAt,
+            loanStatus: installment.loanStatus,
+        };
+    }
+    return null;
 };
 
 const resolvePaymentsFor = (
@@ -26,8 +57,23 @@ const resolvePaymentsFor = (
     return paymentsByInstallment[key];
 };
 
-const calculatePendingDays = (installment: any, referenceDate?: any) => {
-    const today = referenceDate ? moment(referenceDate).startOf("day") : moment().startOf("day");
+const calculatePendingDays = (
+    installment: any,
+    referenceDate?: any,
+    moraFreeze?: MoraFreezeConfig | null
+) => {
+    if (Number(installment.status) === 1 || Number(installment.status) === 2) return 0;
+    const freeze = normalizeMoraFreeze(moraFreeze);
+    if (freeze.active && (freeze.mode === "WAIVE" || freeze.mode === "WRITE_OFF")) {
+        return 0;
+    }
+    let today = referenceDate ? moment(referenceDate).startOf("day") : moment().startOf("day");
+    if (freeze.active && freeze.mode === "FREEZE" && freeze.frozenAt) {
+        const frozenMoment = moment(freeze.frozenAt, "YYYY-MM-DD").startOf("day");
+        if (frozenMoment.isValid() && today.isAfter(frozenMoment)) {
+            today = frozenMoment;
+        }
+    }
     const diffDays = moment(today).diff(
         moment(installment.dueDate),
         "days"
@@ -66,11 +112,12 @@ const latePaymentInterest = (
         return 0;
     }
 
-    // Status 1 = totalmente pago (sem juros pendentes)
-    if (Number(installment.status) === 1) {
+    // Status 1 = totalmente pago; Status 2 = saneado/abatido (sem juros pendentes)
+    if (Number(installment.status) === 1 || Number(installment.status) === 2) {
         return 0;
     }
 
+    const moraFreeze = resolveMoraFreezeFor(installment, limits);
     const refDateStr = referenceDate
         ? moment(referenceDate).format("YYYY-MM-DD")
         : moment().format("YYYY-MM-DD");
@@ -95,6 +142,7 @@ const latePaymentInterest = (
         referenceDate: refDateStr,
         rule,
         payments,
+        moraFreeze,
     });
 
     return result.amount;
@@ -136,6 +184,9 @@ const installmentPanification = (
         // arredondamento que possa ter sobrado no plano.
         const isLast = index === installments.length - 1;
 
+        const moraFreeze = resolveMoraFreezeFor(element, limits);
+        const freezeInfo = normalizeMoraFreeze(moraFreeze);
+
         const installment = {
             id: element.id,
             loanId: element.loanId,
@@ -149,8 +200,11 @@ const installmentPanification = (
             // Saldo devedor calculado dinamicamente (Sistema Francês);
             // a última linha é forçada a 0,00.
             remainingBalance: isLast ? 0 : Math.max(0, Math.round(calculatedRemainingBalance * 100) / 100),
-            lateDays: calculatePendingDays(element, referenceDate),
+            lateDays: calculatePendingDays(element, referenceDate, moraFreeze),
             latePaymentInterest: latePaymentInterest(element, forfeit, referenceDate, limits),
+            moraFrozen: freezeInfo.active,
+            moraFrozenMode: freezeInfo.mode,
+            moraFrozenAt: freezeInfo.frozenAt,
             dueDate: element.dueDate,
             status: element.status,
             createdAt: element.createdAt,

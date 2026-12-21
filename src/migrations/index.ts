@@ -1089,8 +1089,63 @@ export const runMigrations = async (): Promise<MigrationResult> => {
   // mora (regras por empresa + accrual diário) e crédito a favor do cliente.
   await migratePaymentsV2(results);
   await migrateMicrocredit(results);
+  await migrateMoraFreezeAndWriteOff(results);
 
   return results;
+};
+
+/**
+ * PARAGEM DE MORA E SANEAMENTO / ABATE DE DÍVIDA (SITUAÇÃO EXTREMA / INCOBRÁVEL)
+ * Adiciona colunas de congelamento/perdão de mora e write-off em `customer_loans`
+ * e cria tabela de auditoria `loan_mora_events` para notas de esclarecimento.
+ */
+const migrateMoraFreezeAndWriteOff = async (results: MigrationResult): Promise<void> => {
+  await addColumnIfMissing("customer_loans", "moraFrozen", "TINYINT(1) NOT NULL DEFAULT 0", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenMode", "VARCHAR(20) NULL", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenAt", "DATE NULL", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenReason", "VARCHAR(60) NULL", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenNote", "TEXT NULL", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenBy", "INT NULL", results);
+  await addColumnIfMissing("customer_loans", "moraFrozenByName", "VARCHAR(150) NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffAt", "DATETIME NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffAmount", "DECIMAL(15,2) NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffMora", "DECIMAL(15,2) NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffReason", "VARCHAR(60) NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffNote", "TEXT NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffBy", "INT NULL", results);
+  await addColumnIfMissing("customer_loans", "writtenOffByName", "VARCHAR(150) NULL", results);
+
+  if (!(await hasTable("loan_mora_events"))) {
+    try {
+      await db.query(`
+        CREATE TABLE loan_mora_events (
+          id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          companyId INT NOT NULL,
+          loanId INT NOT NULL,
+          customerId INT NULL,
+          accountNumber INT NULL,
+          action VARCHAR(30) NOT NULL,
+          reasonCode VARCHAR(60) NULL,
+          note TEXT NOT NULL,
+          effectiveDate DATE NOT NULL,
+          moraAtAction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+          principalAtAction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+          userId INT NULL,
+          userName VARCHAR(150) NULL,
+          createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          INDEX idx_lme_loan (loanId),
+          INDEX idx_lme_company_account (companyId, accountNumber)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      results.applied += 1;
+      console.log("[Migration] Tabela loan_mora_events criada");
+    } catch (error: any) {
+      results.errors.push(`CREATE loan_mora_events: ${error?.message || error}`);
+      console.error("[Migration] Erro ao criar loan_mora_events:", error?.message || error);
+    }
+  } else {
+    results.skipped += 1;
+  }
 };
 
 /**

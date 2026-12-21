@@ -8,7 +8,7 @@ import { DebtModel } from "../database/models/DebtModel";
 import { UserModel } from "../database/models/UserModel";
 import { CustomerModel } from "../database/models/CustomerModel";
 import { installmentPanification } from "../utils/calculateLateAmount";
-import { getLegacyPenaltyParams, loadInstallmentPaymentHistories } from "../services/lateInterestService";
+import { getLegacyPenaltyParams, loadInstallmentPaymentHistories, loadLoanMoraFreezeMap } from "../services/lateInterestService";
 import { getRealDisbursementBalance, getWalletTotalsSummary, getWalletsWithAnalytics } from "../services/financingWalletService";
 import { getWalletTotals } from "../services/treasuryService";
 
@@ -174,11 +174,21 @@ export const getDashboardOverview = async (req: Request, res: Response) => {
     const dashPaymentsMap = await loadInstallmentPaymentHistories(
       openInstallments.map((a: any) => Number(a.id))
     );
+    const dashMoraFreezeMap = await loadLoanMoraFreezeMap(
+      openInstallments.map((a: any) => Number(a.loanId))
+    );
     const calculatedInstallments = installmentPanification(
       openInstallments,
       forfeit,
       undefined,
-      { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment: dashPaymentsMap }
+      {
+        maxLateDays,
+        capPercent,
+        graceDays,
+        businessDaysOnly,
+        paymentsByInstallment: dashPaymentsMap,
+        moraFreezeByLoan: dashMoraFreezeMap,
+      }
     );
 
     // Identificar atrasos e escalões de mora (Aging)

@@ -21,6 +21,7 @@ export const useMutuarioStore = defineStore('mutuario', {
     installmentsTotals: null,
     transactions: [],          // histórico de pagamentos/recibos deste mutuário
     collectionActivities: [],  // histórico de actividades/visitas/promessas de cobrança
+    moraEvents: [],            // histórico de paragem de mora / perdão / saneamento de dívida
     guarantees: [],            // garantias do crédito activo
     guaranteeCoverage: null,   // rácio de cobertura de garantias (ICR)
     loading: false,
@@ -173,9 +174,9 @@ export const useMutuarioStore = defineStore('mutuario', {
           id: `loan-${loan.id}`,
           type: 'loan',
           icon: 'payments',
-          color: Number(loan.status) === 1 ? 'positive' : Number(loan.status) === 3 ? 'teal' : Number(loan.status) === 0 ? 'orange' : 'negative',
+          color: Number(loan.status) === 1 ? 'positive' : Number(loan.status) === 3 ? 'teal' : Number(loan.status) === 4 ? 'blue-grey-8' : Number(loan.status) === 0 ? 'orange' : 'negative',
           title: `Crédito #${loan.id} de ${Number(loan.amount).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MZN`,
-          subtitle: `${Number(loan.numberOfInstallments)}x prestações — ${Number(loan.status) === 1 ? 'Activo' : Number(loan.status) === 3 ? 'Liquidado' : Number(loan.status) === 0 ? 'Pendente' : 'Rejeitado'}`,
+          subtitle: `${Number(loan.numberOfInstallments)}x prestações — ${Number(loan.status) === 1 ? 'Activo' : Number(loan.status) === 3 ? 'Liquidado' : Number(loan.status) === 4 ? 'Saneado / Incobrável' : Number(loan.status) === 0 ? 'Pendente' : 'Rejeitado'}`,
           date: loan.disbursementDate || loan.dateCreated || loan.createdAt
         })
       }
@@ -223,6 +224,24 @@ export const useMutuarioStore = defineStore('mutuario', {
           date: doc.dateCreated || doc.createdAt
         })
       }
+      // 4.b Eventos de Paragem de Mora / Saneamento de Dívida
+      const moraActionLabels = {
+        FREEZE_MORA: 'Paragem de Contagem de Mora (Congelada)',
+        WAIVE_MORA: 'Paragem de Mora + Perdão/Anulação',
+        RESUME_MORA: 'Retoma da Contagem de Mora',
+        WRITE_OFF: 'Saneamento / Abate Definitivo (Incobrável)'
+      }
+      for (const ev of (state.moraEvents || [])) {
+        events.push({
+          id: `mora-ev-${ev.id}`,
+          type: 'mora',
+          icon: ev.action === 'WRITE_OFF' ? 'gavel' : ev.action === 'RESUME_MORA' ? 'play_circle' : 'pause_circle',
+          color: ev.action === 'WRITE_OFF' ? 'negative' : ev.action === 'WAIVE_MORA' ? 'teal-8' : ev.action === 'RESUME_MORA' ? 'primary' : 'amber-9',
+          title: `${moraActionLabels[ev.action] || ev.action} — Crédito #${ev.loanId}`,
+          subtitle: `Esclarecimento: ${ev.note}${ev.userName ? ` · Por: ${ev.userName}` : ''}`,
+          date: ev.createdAt || ev.effectiveDate
+        })
+      }
       return events.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
     }
   },
@@ -240,7 +259,8 @@ export const useMutuarioStore = defineStore('mutuario', {
           this.fetchLoans(),
           this.fetchChecklist(accountNumber),
           this.fetchTransactions(accountNumber),
-          this.fetchCollectionActivities(accountNumber)
+          this.fetchCollectionActivities(accountNumber),
+          this.fetchMoraEvents(accountNumber)
         ])
         if (this.activeLoan?.id) {
           await Promise.all([
@@ -322,6 +342,20 @@ export const useMutuarioStore = defineStore('mutuario', {
         }
       } catch {
         this.guaranteeCoverage = null
+      }
+    },
+
+    async fetchMoraEvents(accountNumber) {
+      if (!accountNumber) return
+      try {
+        const { data } = await api.get(`/api/customer/${accountNumber}/mora-events`)
+        if (data && data.success && Array.isArray(data.result)) {
+          this.moraEvents = data.result
+        } else {
+          this.moraEvents = []
+        }
+      } catch {
+        this.moraEvents = []
       }
     },
 

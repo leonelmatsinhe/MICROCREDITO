@@ -97,6 +97,14 @@ export function canDeactivateCustomer(userRole) {
 }
 
 /**
+ * Verificar se o utilizador pode parar a contagem de mora ou sanear dívidas
+ * Permitido a Super Admin (0), Administrador (1) e Gestor de Crédito (3).
+ */
+export function canManageMoraSanitization(userRole) {
+  return [0, 1, 3].includes(Number(userRole))
+}
+
+/**
  * Obter label da role
  */
 export function getRoleLabel(role) {

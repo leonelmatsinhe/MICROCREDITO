@@ -129,6 +129,10 @@
               <div class="row items-center q-gutter-x-sm">
                 <div class="vg-title">Financiamento Activo #{{ store.activeLoan.id }}</div>
                 <q-badge color="positive" rounded>Activo</q-badge>
+                <q-badge v-if="store.activeLoan.moraFrozen" color="amber-9" rounded>
+                  <q-icon name="pause_circle" size="12px" class="q-mr-xs" />
+                  {{ store.activeLoan.moraFrozenMode === 'WAIVE' ? 'Mora Perdoada' : 'Mora Parada' }}
+                </q-badge>
               </div>
               <div class="vg-muted">
                 Montante <strong class="vg-strong">{{ formatMoney(store.activeLoan.amount) }}</strong> ·
@@ -182,12 +186,76 @@
             <div class="vg-label">Total deste vencimento</div>
             <div class="text-h6 text-weight-bolder text-negative">{{ formatMoney(store.activeLoanNextInstallment.totalDue) }}</div>
             <q-btn flat dense no-caps color="primary" icon="table_chart" label="Ver plano" @click="$emit('go-to-tab', 'amortizacao')" />
+            <q-btn
+              v-if="canManageMora"
+              outline
+              dense
+              rounded
+              no-caps
+              size="sm"
+              :color="store.activeLoan?.moraFrozen ? 'amber-9' : 'deep-orange-8'"
+              icon="gavel"
+              :label="store.activeLoan?.moraFrozen ? 'Gerir Mora / Saneamento' : 'Parar Mora / Sanear'"
+              class="q-ml-xs q-px-sm"
+              @click="$emit('open-mora-sanitize')"
+            >
+              <q-tooltip>Parar contagem diária de juros de mora ou sanear dívida em situação extrema</q-tooltip>
+            </q-btn>
           </div>
         </div>
         <div v-else class="vg-muted text-center q-py-sm">
           <q-icon name="check_circle" color="positive" size="20px" class="q-mr-xs" />
           Todas as prestações deste financiamento foram integralmente amortizadas.
         </div>
+
+        <!-- Banner de Nota de Esclarecimento quando a contagem de mora está parada -->
+        <q-banner
+          v-if="store.activeLoan?.moraFrozen"
+          rounded
+          class="bg-amber-1 text-amber-10 q-mt-md"
+          style="border: 1px solid #ffe082"
+        >
+          <template v-slot:avatar>
+            <q-icon name="pause_circle" color="amber-9" size="26px" />
+          </template>
+          <div class="text-weight-bold">
+            {{ store.activeLoan.moraFrozenMode === 'WAIVE'
+              ? 'Contagem de juros de mora parada e mora acumulada perdoada/zerada'
+              : 'Contagem diária de juros de mora parada (congelada)' }}
+            <span v-if="store.activeLoan.moraFrozenAt"> desde {{ formatDateShort(store.activeLoan.moraFrozenAt) }}</span>
+          </div>
+          <div class="text-caption q-mt-xs">
+            <strong>Nota de esclarecimento:</strong> {{ store.activeLoan.moraFrozenNote || '—' }}
+            <span v-if="store.activeLoan.moraFrozenByName"> · Registado por {{ store.activeLoan.moraFrozenByName }}</span>
+          </div>
+        </q-banner>
+      </section>
+
+      <!-- ── CRÉDITOS SANEADOS / INCOBRÁVEIS (WRITE-OFF) COM NOTA DE ESCLARECIMENTO ── -->
+      <section v-if="writtenOffLoans.length > 0" class="q-mt-md q-gutter-sm">
+        <q-banner
+          v-for="wl in writtenOffLoans"
+          :key="wl.id"
+          rounded
+          class="bg-blue-grey-1 text-blue-grey-10"
+          style="border: 1px solid #b0bec5"
+        >
+          <template v-slot:avatar>
+            <q-icon name="gavel" color="blue-grey-8" size="26px" />
+          </template>
+          <div class="text-weight-bold">
+            Crédito #{{ wl.id }} — Saneado / Abatido como Incobrável
+            <span v-if="wl.writtenOffAt"> em {{ formatDateShort(wl.writtenOffAt) }}</span>
+          </div>
+          <div class="text-caption q-mt-xs">
+            Saldo abatido: <strong>{{ formatMoney(wl.writtenOffAmount || 0) }}</strong>
+            · Mora encerrada: <strong>{{ formatMoney(wl.writtenOffMora || 0) }}</strong>
+            <span v-if="wl.writtenOffByName"> · Por: {{ wl.writtenOffByName }}</span>
+          </div>
+          <div class="text-caption q-mt-xs">
+            <strong>Nota de esclarecimento:</strong> {{ wl.writtenOffNote || wl.moraFrozenNote || '—' }}
+          </div>
+        </q-banner>
       </section>
 
       <!-- ── 2 COLUNAS: ACÇÕES + RISCO vs LINHA DO TEMPO ── -->
@@ -388,9 +456,15 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { useMutuarioStore } from '@/stores/mutuario'
+import { useAuthStore } from '@/stores/auth'
+import { canManageMoraSanitization } from '@/utils/permissions'
 import { formatMoney, formatDateShort } from '@/utils/formatters'
 
-const emit = defineEmits(['register-payment', 'liquidate', 'open-collection', 'print-extract', 'go-to-tab', 'approve-loan'])
+const emit = defineEmits(['register-payment', 'liquidate', 'open-collection', 'print-extract', 'go-to-tab', 'approve-loan', 'open-mora-sanitize'])
+
+const authStore = useAuthStore()
+const canManageMora = computed(() => canManageMoraSanitization(authStore.userRole))
+const writtenOffLoans = computed(() => (store.loans || []).filter(l => Number(l.status) === 4))
 
 const store = useMutuarioStore()
 const feedFilter = ref('all')
@@ -532,6 +606,7 @@ const feedTabs = computed(() => {
     { label: 'Pagamentos', value: 'payment', count: count('payment') },
     { label: 'Créditos', value: 'loan', count: count('loan') },
     { label: 'Cobrança', value: 'collection', count: count('collection') },
+    { label: 'Mora / Saneamento', value: 'mora', count: count('mora') },
     { label: 'Documentos', value: 'document', count: count('document') }
   ]
 })
@@ -540,11 +615,11 @@ const filteredTimeline = computed(() =>
 )
 
 function nodeIcon(type) {
-  return { payment: 'receipt_long', loan: 'request_quote', collection: 'campaign', document: 'description' }[type] || 'circle'
+  return { payment: 'receipt_long', loan: 'request_quote', collection: 'campaign', mora: 'gavel', document: 'description' }[type] || 'circle'
 }
 
 function eventTypeLabel(type) {
-  return { payment: 'Pagamento', loan: 'Crédito', collection: 'Cobrança', document: 'Documento' }[type] || 'Evento'
+  return { payment: 'Pagamento', loan: 'Crédito', collection: 'Cobrança', mora: 'Mora / Saneamento', document: 'Documento' }[type] || 'Evento'
 }
 
 function formatDate(dateStr) {

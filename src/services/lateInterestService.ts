@@ -39,6 +39,73 @@ export type PaymentHistoryEntry = {
   latePaymentInterest: number;
 };
 
+export type MoraFreezeConfig = {
+  moraFrozen?: boolean | number | null;
+  moraFrozenMode?: string | null; // "FREEZE" | "WAIVE" | "WRITE_OFF"
+  moraFrozenAt?: string | null;   // "YYYY-MM-DD"
+  loanStatus?: number | null;     // 4 = WRITE_OFF
+};
+
+export const normalizeMoraFreeze = (cfg?: MoraFreezeConfig | null): {
+  active: boolean;
+  mode: "FREEZE" | "WAIVE" | "WRITE_OFF" | null;
+  frozenAt: string | null;
+} => {
+  if (!cfg) return { active: false, mode: null, frozenAt: null };
+  if (Number(cfg.loanStatus) === 4) {
+    return {
+      active: true,
+      mode: "WRITE_OFF",
+      frozenAt: cfg.moraFrozenAt ? String(cfg.moraFrozenAt).slice(0, 10) : null,
+    };
+  }
+  const isFrozen = Boolean(Number(cfg.moraFrozen) === 1 || cfg.moraFrozen === true);
+  if (!isFrozen) return { active: false, mode: null, frozenAt: null };
+  const rawMode = String(cfg.moraFrozenMode || "FREEZE").toUpperCase();
+  const mode: "FREEZE" | "WAIVE" | "WRITE_OFF" =
+    rawMode === "WAIVE" ? "WAIVE" : rawMode === "WRITE_OFF" ? "WRITE_OFF" : "FREEZE";
+  return {
+    active: true,
+    mode,
+    frozenAt: cfg.moraFrozenAt ? String(cfg.moraFrozenAt).slice(0, 10) : null,
+  };
+};
+
+/**
+ * Carrega em lote o estado de paragem de mora / saneamento de um conjunto de créditos.
+ */
+export const loadLoanMoraFreezeMap = async (
+  loanIds: number[],
+  transaction?: any
+): Promise<Map<number, MoraFreezeConfig>> => {
+  const map = new Map<number, MoraFreezeConfig>();
+  const uniqueIds = [...new Set(loanIds.map((id) => Number(id)).filter((id) => id > 0))];
+  if (uniqueIds.length === 0) return map;
+
+  try {
+    const placeholders = uniqueIds.map(() => "?").join(",");
+    const [rows]: any = await db.query(
+      `SELECT id, status, moraFrozen, moraFrozenMode, moraFrozenAt
+         FROM customer_loans
+        WHERE id IN (${placeholders})`,
+      {
+        replacements: uniqueIds,
+        ...(transaction ? { transaction } : {}),
+      }
+    );
+    for (const r of (rows as any[]) || []) {
+      map.set(Number(r.id), {
+        loanStatus: Number(r.status),
+        moraFrozen: Boolean(Number(r.moraFrozen) === 1),
+        moraFrozenMode: r.moraFrozenMode || null,
+        moraFrozenAt: r.moraFrozenAt ? String(r.moraFrozenAt).slice(0, 10) : null,
+      });
+    }
+  } catch { /* colunas ainda não migradas → mapa vazio */ }
+
+  return map;
+};
+
 /**
  * Base de cálculo da mora = SALDO DEVEDOR da prestação (nunca o valor
  * integral quando há pagamento parcial).
@@ -216,18 +283,28 @@ export const calculatePiecewiseLateInterest = (params: {
   referenceDate: string;
   rule: PenaltyRule;
   payments?: PaymentHistoryEntry[];
+  moraFreeze?: MoraFreezeConfig | null;
 }): { amount: number; daysLate: number } => {
   const { installmentValue, paidAmount, dueDate, referenceDate, rule } = params;
   const instVal = round2(num(installmentValue));
   const paidVal = round2(num(paidAmount));
+
+  const freeze = normalizeMoraFreeze(params.moraFreeze);
+  if (freeze.active && (freeze.mode === "WAIVE" || freeze.mode === "WRITE_OFF")) {
+    return { amount: 0, daysLate: 0 };
+  }
 
   if (rule.forfeit_percent <= 0) {
     return { amount: 0, daysLate: 0 };
   }
 
   const ref = String(referenceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const effectiveRef =
+    freeze.active && freeze.mode === "FREEZE" && freeze.frozenAt && ref > freeze.frozenAt
+      ? freeze.frozenAt
+      : ref;
   const due = String(dueDate || "").slice(0, 10);
-  const totalDaysLate = cappedDays(effectiveLateDays(due, ref, rule), rule);
+  const totalDaysLate = cappedDays(effectiveLateDays(due, effectiveRef, rule), rule);
   if (totalDaysLate <= 0) {
     return { amount: 0, daysLate: 0 };
   }
@@ -279,7 +356,11 @@ export const calculatePiecewiseLateInterest = (params: {
 
   for (const p of validPayments) {
     const pDate = String(p.paymentDate).slice(0, 10);
-    const evEffDays = cappedDays(effectiveLateDays(due, pDate, rule), rule);
+    const pEffDate =
+      freeze.active && freeze.mode === "FREEZE" && freeze.frozenAt && pDate > freeze.frozenAt
+        ? freeze.frozenAt
+        : pDate;
+    const evEffDays = cappedDays(effectiveLateDays(due, pEffDate, rule), rule);
     const deltaDays = Math.max(0, evEffDays - prevEffDays);
 
     if (deltaDays > 0) {
@@ -303,8 +384,8 @@ export const calculatePiecewiseLateInterest = (params: {
   // a mora dos dias futuros sobre o saldo remanescente.
   unpaidLate = Math.max(0, unpaidLate);
 
-  // Período aberto final: do último pagamento até à data de referência, usando
-  // sempre o saldo devedor actual exacto (installmentValue − paidAmount).
+  // Período aberto final: do último pagamento até à data de referência (ou data de paragem),
+  // usando sempre o saldo devedor actual exacto (installmentValue − paidAmount).
   const remainingDays = Math.max(0, totalDaysLate - prevEffDays);
   if (remainingDays > 0) {
     unpaidLate = round2(unpaidLate + currentOutstanding * dailyRate * remainingDays);
@@ -371,6 +452,8 @@ export const getAccruedLateInterest = async (params: {
   companyId: number;
   referenceDate?: string;
   transaction?: any;
+  loanId?: number;
+  moraFreeze?: MoraFreezeConfig | null;
 }): Promise<{ amount: number; daysLate: number; source: "piecewise" | "accruals" | "formula" }> => {
   const {
     amortizationLoanId,
@@ -384,6 +467,35 @@ export const getAccruedLateInterest = async (params: {
   const ref = String(referenceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const rule = await getPenaltyRule(companyId);
 
+  let moraFreeze: MoraFreezeConfig | null = params.moraFreeze ?? null;
+  if (!moraFreeze && Number(amortizationLoanId) > 0) {
+    try {
+      const [rows]: any = await db.query(
+        `SELECT cl.status AS loanStatus, cl.moraFrozen, cl.moraFrozenMode, cl.moraFrozenAt, al.status AS instStatus
+           FROM amortization_loans al
+           INNER JOIN customer_loans cl ON cl.id = al.loanId
+          WHERE al.id = ?
+          LIMIT 1`,
+        {
+          replacements: [Number(amortizationLoanId)],
+          ...(transaction ? { transaction } : {}),
+        }
+      );
+      const r = (rows as any[])[0];
+      if (r) {
+        if (Number(r.instStatus) === 2) {
+          return { amount: 0, daysLate: 0, source: "piecewise" };
+        }
+        moraFreeze = {
+          loanStatus: Number(r.loanStatus),
+          moraFrozen: Boolean(Number(r.moraFrozen) === 1),
+          moraFrozenMode: r.moraFrozenMode || null,
+          moraFrozenAt: r.moraFrozenAt ? String(r.moraFrozenAt).slice(0, 10) : null,
+        };
+      }
+    } catch { /* fallback silencioso */ }
+  }
+
   const histories = await loadInstallmentPaymentHistories([Number(amortizationLoanId)], transaction);
   const payments = histories.get(Number(amortizationLoanId)) || [];
 
@@ -394,6 +506,7 @@ export const getAccruedLateInterest = async (params: {
     referenceDate: ref,
     rule,
     payments,
+    moraFreeze,
   });
 
   return {
@@ -405,9 +518,9 @@ export const getAccruedLateInterest = async (params: {
 
 /**
  * JOB DE ACCRUAL — corre todo dia às 00:05.
- * Para cada prestação em atraso (status != 1, dueDate < hoje), insere o
+ * Para cada prestação em atraso (status em [0, -1], dueDate < hoje), insere o
  * accrual do dia (idempotente por UNIQUE(amortization_loan_id, accrual_date)).
- * Devolve resumo para log.
+ * Ignora créditos com paragem de mora (moraFrozen=1) ou saneados/incobráveis (status=4).
  */
 export const runLateAccrualJob = async (): Promise<{
   processed: number; created: number; skipped: number; errors: number;
@@ -417,13 +530,19 @@ export const runLateAccrualJob = async (): Promise<{
 
   try {
     const installments: any[] = await AmorizationLoanModel.findAll({
-      where: { status: { [Op.ne]: 1 } },
+      where: { status: { [Op.in]: [0, -1] } },
       raw: true,
     });
+
+    const loanIds = installments.map((i: any) => Number(i.loanId)).filter((id: number) => id > 0);
+    const freezeMap = await loadLoanMoraFreezeMap(loanIds);
 
     for (const inst of installments) {
       processed += 1;
       try {
+        const freeze = normalizeMoraFreeze(freezeMap.get(Number(inst.loanId)));
+        if (freeze.active) { skipped += 1; continue; }
+
         const dueDate = String(inst.dueDate || "").slice(0, 10);
         if (!dueDate || dueDate >= today) { skipped += 1; continue; }
 

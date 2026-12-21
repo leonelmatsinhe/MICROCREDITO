@@ -90,11 +90,18 @@ export const getCustomerDashboard = async (req: Request, res: Response) => {
         const k = Number(tx.amortizationLoanId);
         (portalPaymentsByInstallment[k] ||= []).push(tx);
       });
+      const portalMoraFreeze = {
+        loanStatus: Number((loan as any).status),
+        moraFrozen: Boolean(Number((loan as any).moraFrozen) === 1 || (loan as any).moraFrozen === true),
+        moraFrozenMode: (loan as any).moraFrozenMode || null,
+        moraFrozenAt: (loan as any).moraFrozenAt ? String((loan as any).moraFrozenAt).slice(0, 10) : null,
+      };
       // MESMA FONTE DE VERDADE do Admin/Gestor (/api/loan/amortization): motor unificado por períodos
       const installmentList = installmentPanification(installments, forfeit, undefined, {
         maxLateDays,
         capPercent,
         paymentsByInstallment: portalPaymentsByInstallment,
+        moraFreeze: portalMoraFreeze,
       });
       const chargedLateByInstallment: Record<number, { interest: number; days: number; date: string | null; paid: number; value: number }> = {};
       paidTransactions.forEach((tx: any) => {

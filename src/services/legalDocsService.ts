@@ -416,12 +416,19 @@ export const loadLegalDocsData = async (loanId: number): Promise<LegalDocsData |
   const legalPaymentsMap = await loadInstallmentPaymentHistories(
     amorts.map((a: any) => Number(a.getDataValue ? a.getDataValue("id") : a.id))
   );
+  const legalMoraFreeze = {
+    loanStatus: Number(loan.getDataValue("status")),
+    moraFrozen: Boolean(loan.getDataValue("moraFrozen")),
+    moraFrozenMode: loan.getDataValue("moraFrozenMode") || null,
+    moraFrozenAt: loan.getDataValue("moraFrozenAt") ? String(loan.getDataValue("moraFrozenAt")).slice(0, 10) : null,
+  };
   const amortizations = installmentPanification(amorts, forfeit, undefined, {
     maxLateDays,
     capPercent,
     graceDays,
     businessDaysOnly,
     paymentsByInstallment: legalPaymentsMap,
+    moraFreeze: legalMoraFreeze,
   });
   const guarantees: any[] = await GuarateeAssessmentModel.findAll({
     where: { loanId },
@@ -746,6 +753,49 @@ export const buildExtractoCredito = (ctx: Ctx, data: LegalDocsData): void => {
       x: left, y, widths: [width], aligns: ["center"],
       rows: [[plainTextCell("Nenhum pagamento ou amortização financeira registada para este contrato até à presente data de emissão.", { align: "center", fontSize: 8, color: COLORS.grey, fillColor: "#f8fafc" })]],
       outerLine: "#e2e8f0", padY: 5,
+    });
+    y += 8;
+  }
+
+  // 4.b NOTA DE ESCLARECIMENTO — PARAGEM DE MORA / SANEAMENTO DE DÍVIDA
+  const isMoraFrozenDoc = Boolean(loan?.moraFrozen) || Number(loan?.status) === 4;
+  if (isMoraFrozenDoc) {
+    if (y + 75 > ctx.contentBottom) {
+      doc.addPage();
+      ctx.contentBottom = doc.page.height - doc.page.margins.bottom - 20;
+      y = doc.page.margins.top;
+    }
+    const modeRaw = Number(loan?.status) === 4 ? "WRITE_OFF" : String(loan?.moraFrozenMode || "FREEZE").toUpperCase();
+    const modeTitle =
+      modeRaw === "WRITE_OFF"
+        ? "NOTA DE ESCLARECIMENTO — DÍVIDA SANEADA / ABATIDA COMO INCOBRÁVEL"
+        : modeRaw === "WAIVE"
+          ? "NOTA DE ESCLARECIMENTO — CONTAGEM DE MORA PARADA E MORA PERDOADA/ZERADA"
+          : "NOTA DE ESCLARECIMENTO — CONTAGEM DE MORA DIÁRIA PARADA (CONGELADA)";
+    const noteBody = String(loan?.writtenOffNote || loan?.moraFrozenNote || "Sem observação registada.").trim();
+    const cutDate = loan?.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : "—";
+    const responsible = String(loan?.writtenOffByName || loan?.moraFrozenByName || "Equipa de Crédito").trim();
+    const extraAmounts =
+      modeRaw === "WRITE_OFF"
+        ? `\nSaldo devedor saneado: ${Number(loan?.writtenOffAmount || 0).toFixed(2)} MZN  |  Mora encerrada: ${Number(loan?.writtenOffMora || 0).toFixed(2)} MZN`
+        : "";
+    y = drawTable(ctx, {
+      x: left,
+      y,
+      widths: [width],
+      aligns: ["left"],
+      rows: [
+        [
+          plainTextCell(
+            `${modeTitle}\n` +
+            `Data de corte da paragem: ${cutDate}  |  Responsável: ${responsible}${extraAmounts}\n` +
+            `Esclarecimento / Motivo: ${noteBody}`,
+            { align: "left", fontSize: 8, bold: false }
+          ),
+        ],
+      ],
+      padY: 6,
+      outerWidth: 0.75,
     });
     y += 8;
   }

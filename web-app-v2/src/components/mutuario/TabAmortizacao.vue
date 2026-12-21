@@ -54,6 +54,16 @@
         />
         <!-- FLUXO 2: extracto DINÂMICO — gerado on-demand no backend, sempre
              actualizado (pagamentos reais, mora, TAEG, estado por prestação). -->
+        <q-btn
+          v-if="contextLoan && Number(contextLoan.status) === 1 && canManageMoraSanitization(authStore.userRole)"
+          outline
+          :color="contextLoan.moraFrozen ? 'amber-9' : 'deep-orange-8'"
+          icon="gavel"
+          :label="contextLoan.moraFrozen ? 'Gerir Mora / Saneamento' : 'Parar Mora / Sanear'"
+          no-caps
+          rounded
+          @click="showMoraSanitizeModal = true"
+        />
         <q-btn unelevated color="primary" icon="picture_as_pdf" label="Baixar Extracto Atualizado (PDF)" no-caps rounded :disable="contextInstallments.length === 0" :loading="extracting" @click="printCreditExtract" />
         <q-btn outline color="grey-7" icon="description" label="Documentos Legais" no-caps rounded @click="$emit('go-to-legais')" />
       </div>
@@ -86,6 +96,38 @@
             @click="openRenewalModal(pendingInterestAlreadyPaidInstallment)"
           />
         </template>
+      </q-banner>
+
+      <!-- Banner de Nota de Esclarecimento: Mora Parada ou Dívida Saneada -->
+      <q-banner
+        v-if="contextLoan && (contextLoan.moraFrozen || Number(contextLoan.status) === 4)"
+        rounded
+        :class="Number(contextLoan.status) === 4 ? 'bg-blue-grey-1 text-blue-grey-10 q-mb-md' : 'bg-amber-1 text-amber-10 q-mb-md'"
+        :style="Number(contextLoan.status) === 4 ? 'border: 1px solid #b0bec5' : 'border: 1px solid #ffe082'"
+      >
+        <template v-slot:avatar>
+          <q-icon :name="Number(contextLoan.status) === 4 ? 'gavel' : 'pause_circle'" :color="Number(contextLoan.status) === 4 ? 'blue-grey-8' : 'amber-9'" size="28px" />
+        </template>
+        <div class="text-weight-bold">
+          <template v-if="Number(contextLoan.status) === 4">
+            Crédito Saneado / Abatido como Incobrável
+            <span v-if="contextLoan.writtenOffAt"> em {{ formatDateShort(contextLoan.writtenOffAt) }}</span>
+          </template>
+          <template v-else-if="contextLoan.moraFrozenMode === 'WAIVE'">
+            Contagem de juros de mora parada e mora acumulada perdoada/zerada
+            <span v-if="contextLoan.moraFrozenAt"> desde {{ formatDateShort(contextLoan.moraFrozenAt) }}</span>
+          </template>
+          <template v-else>
+            Contagem diária de juros de mora parada (congelada)
+            <span v-if="contextLoan.moraFrozenAt"> desde {{ formatDateShort(contextLoan.moraFrozenAt) }}</span>
+          </template>
+        </div>
+        <div class="text-caption q-mt-xs">
+          <strong>Nota de esclarecimento:</strong> {{ contextLoan.writtenOffNote || contextLoan.moraFrozenNote || '—' }}
+          <span v-if="contextLoan.writtenOffByName || contextLoan.moraFrozenByName">
+            · Por: {{ contextLoan.writtenOffByName || contextLoan.moraFrozenByName }}
+          </span>
+        </div>
       </q-banner>
 
       <!-- Tabela pendentes -->
@@ -283,6 +325,15 @@
       @renewed="onRenovacaoRealizada"
     />
 
+    <!-- Modal de Paragem de Mora / Saneamento de Dívida -->
+    <LoanMoraSanitizeModal
+      v-model="showMoraSanitizeModal"
+      :loan="contextLoan"
+      :current-principal="contextPendingPrincipal"
+      :current-mora="contextPendingMora"
+      @done="onMoraSanitized"
+    />
+
     <!-- Modal de Envio de Alertas de Cobrança com 8 Templates & WhatsApp Directo -->
     <SendMessageModal
       v-model="showMessageModal"
@@ -300,13 +351,30 @@ import { useAuthStore } from '@/stores/auth'
 import { useCompanyStore } from '@/stores/company'
 import { useBankStore } from '@/stores/bank'
 import { formatMoney, formatDateShort } from '@/utils/formatters'
-import { canRegisterPayment } from '@/utils/permissions'
+import { canRegisterPayment, canManageMoraSanitization } from '@/utils/permissions'
 import { api } from '@/boot/axios'
 import ReciboViewerDialog from '@/components/recibos/ReciboViewerDialog.vue'
 import RegistarPagamentoModal from '@/components/mutuario/RegistarPagamentoModal.vue'
 import LiquidarDividaModal from '@/components/mutuario/LiquidarDividaModal.vue'
 import SendMessageModal from '@/components/modals/SendMessageModal.vue'
 import RenovarCreditoModal from '@/components/mutuario/RenovarCreditoModal.vue'
+import LoanMoraSanitizeModal from '@/components/modals/LoanMoraSanitizeModal.vue'
+
+const showMoraSanitizeModal = ref(false)
+const contextPendingPrincipal = computed(() =>
+  (store.pendingInstallments || []).reduce(
+    (s, i) => s + Math.max(0, (Number(i.installment) || 0) - (Number(i.paidAmount) || 0)),
+    0
+  )
+)
+const contextPendingMora = computed(() =>
+  (store.pendingInstallments || []).reduce((s, i) => s + (Number(i.latePaymentInterest) || 0), 0)
+)
+async function onMoraSanitized() {
+  if (store.customer?.accountNumber) {
+    await store.fetchAll(store.customer.accountNumber)
+  }
+}
 
 const $q = useQuasar()
 const store = useMutuarioStore()

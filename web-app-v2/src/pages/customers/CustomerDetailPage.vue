@@ -108,6 +108,15 @@
                   <q-item-section avatar><q-icon name="account_balance_wallet" color="teal" /></q-item-section>
                   <q-item-section>Liquidar Dívida Total</q-item-section>
                 </q-item>
+                <q-item
+                  v-if="store.activeLoan?.id && canManageMoraSanitization(authStore.userRole)"
+                  clickable
+                  v-close-popup
+                  @click="showMoraSanitizeModal = true"
+                >
+                  <q-item-section avatar><q-icon name="gavel" color="deep-orange-8" /></q-item-section>
+                  <q-item-section>Parar Mora / Sanear Dívida</q-item-section>
+                </q-item>
                 <q-item clickable v-close-popup @click="tab = 'creditos'">
                   <q-item-section avatar><q-icon name="calculate" color="primary" /></q-item-section>
                   <q-item-section>Simular Novo Crédito</q-item-section>
@@ -291,6 +300,7 @@
               @print-extract="printExtract"
               @go-to-tab="tab = $event"
               @approve-loan="openApproval"
+              @open-mora-sanitize="showMoraSanitizeModal = true"
             />
           </q-tab-panel>
           <q-tab-panel name="creditos" class="q-pa-none">
@@ -300,6 +310,7 @@
               @view-guarantees="onViewGuarantees"
               @loan-info="onLoanInfo"
               @approve-loan="openApproval"
+              @open-mora-sanitize="showMoraSanitizeModal = true"
             />
           </q-tab-panel>
           <q-tab-panel name="amortizacao" class="q-pa-none">
@@ -432,6 +443,14 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
+    <!-- Modal de Paragem de Mora / Saneamento de Dívida -->
+    <LoanMoraSanitizeModal
+      v-model="showMoraSanitizeModal"
+      :loan="store.activeLoan"
+      :current-principal="activeLoanPrincipal"
+      :current-mora="activeLoanMora"
+      @done="onMoraSanitized"
+    />
   </div>
 </template>
 
@@ -445,6 +464,8 @@ import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { api } from '@/boot/axios'
 import { formatMoney, formatDateShort, getInitials } from '@/utils/formatters'
+import { canManageMoraSanitization } from '@/utils/permissions'
+import LoanMoraSanitizeModal from '@/components/modals/LoanMoraSanitizeModal.vue'
 import AlertBell from '@/components/layout/AlertBell.vue'
 import CustomerFormModal from '@/components/modals/CustomerFormModal.vue'
 import BorrowerInfoModal from '@/components/modals/BorrowerInfoModal.vue'
@@ -510,6 +531,23 @@ const selectedLoanForInfo = ref(null)
 // Aprovação/desembolso de créditos pendentes
 const showApprovalModal = ref(false)
 const approvalLoan = ref(null)
+
+// Paragem de mora / saneamento de dívida
+const showMoraSanitizeModal = ref(false)
+const activeLoanPrincipal = computed(() =>
+  (store.pendingInstallments || []).reduce(
+    (s, i) => s + Math.max(0, (Number(i.installment) || 0) - (Number(i.paidAmount) || 0)),
+    0
+  )
+)
+const activeLoanMora = computed(() =>
+  (store.pendingInstallments || []).reduce((s, i) => s + (Number(i.latePaymentInterest) || 0), 0)
+)
+async function onMoraSanitized() {
+  if (route.params.accountNumber) {
+    await store.fetchAll(route.params.accountNumber)
+  }
+}
 
 // Cobrança & Mensagens (SMS Gateway / WhatsApp)
 const showSendMessageModal = ref(false)

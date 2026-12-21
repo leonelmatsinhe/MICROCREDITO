@@ -309,6 +309,11 @@ import {
   listLoanRenewals,
   downloadRenewalDocument,
 } from "./controllers/LoanRenewalController";
+import {
+  executeLoanMoraAction,
+  getLoanMoraEvents,
+  getCustomerMoraEvents,
+} from "./controllers/LoanMoraController";
 
 
 const routes = express.Router();
@@ -518,6 +523,10 @@ routes.post("/api/loan/:id/submit", isStaff, submitLoanForApproval);
 routes.post("/api/loan/:id/approve", isStaff, approveLoan);
 routes.post("/api/loan/:id/reject", isStaff, rejectLoan);
 routes.post("/api/loan/:id/prepare-disbursement", isStaff, prepareLoanDisbursement);
+// ── PARAGEM DE MORA E SANEAMENTO / ABATE DE DÍVIDA (SITUAÇÃO EXTREMA / INCOBRÁVEL) ──
+routes.post("/api/loan/:id/mora-action", isStaff, executeLoanMoraAction);
+routes.get("/api/loan/:id/mora-events", isStaff, getLoanMoraEvents);
+routes.get("/api/customer/:accountNumber/mora-events", isStaff, getCustomerMoraEvents);
 
 // ── SPRINT 6: COBRANÇA DE CAMPO + CARTEIRA POR GESTOR ──
 // O Gestor só vê/opera a sua carteira; o Admin vê tudo e o ranking por gestor.
