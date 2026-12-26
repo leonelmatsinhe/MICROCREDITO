@@ -311,12 +311,20 @@ const getLoanLateInterest = (req, res) => __awaiter(void 0, void 0, void 0, func
     const chargedLateInterest = Object.values(lateInterestByDate).reduce((sum, interest) => sum + interest, 0);
     let totalLateInterest = chargedLateInterest;
     if (Number(loan.status) === 1) {
-        // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-        const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(Number(loan.companyId));
+        // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+        const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(Number(loan.companyId));
         const pendingInstallments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
             where: { loanId: id, status: { [sequelize_1.Op.ne]: 1 } },
         });
-        const calculated = (0, calculateLateAmount_1.installmentPanification)(pendingInstallments, forfeit, undefined, { maxLateDays, capPercent });
+        const pendingIds = pendingInstallments.map((inst) => Number(inst.getDataValue ? inst.getDataValue("id") : inst.id));
+        const paymentsByInstallment = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(pendingIds);
+        const loanMoraFreeze = {
+            loanStatus: Number(loan.status),
+            moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+            moraFrozenMode: loan.moraFrozenMode || null,
+            moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+        };
+        const calculated = (0, calculateLateAmount_1.installmentPanification)(pendingInstallments, forfeit, undefined, { maxLateDays, capPercent, graceDays, businessDaysOnly, paymentsByInstallment, moraFreeze: loanMoraFreeze });
         totalLateInterest = calculated.reduce((sum, installment) => sum + (Number(installment.latePaymentInterest) || 0), 0);
     }
     return res.status(200).json({
@@ -405,8 +413,8 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
             customerCredit = (0, money_1.round2)((0, money_1.num)((_a = creditRows[0]) === null || _a === void 0 ? void 0 : _a.total));
         }
         catch ( /* tabela ainda não migrada */_b) { /* tabela ainda não migrada */ }
-        const alreadyCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(id);
-        const lateDue = (0, money_1.round2)(Math.max(0, late.amount - alreadyCharged));
+        // getAccruedLateInterest já devolve a mora líquida devida (por períodos, descontando moras pagas)
+        const lateDue = (0, money_1.round2)(Math.max(0, late.amount));
         const total = (0, money_1.round2)(status === 1 ? 0 : capitalDue + lateDue);
         const netTotal = (0, money_1.round2)(Math.max(0, total - customerCredit));
         // Prestações seguintes pendentes do mesmo crédito (para pré-visualização exacta de abatimento de excesso)
@@ -434,8 +442,7 @@ const getInstallmentQuote = (req, res) => __awaiter(void 0, void 0, void 0, func
                         companyId,
                         referenceDate: payDate,
                     });
-                    const nlCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(nextComp.installmentId);
-                    nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount - nlCharged));
+                    nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount));
                 }
                 nextInstallments.push({
                     id: nextComp.installmentId,
@@ -734,9 +741,9 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                 dueDate,
                 companyId: loanCompanyId,
                 referenceDate: payDate,
+                transaction: t,
             });
-            const alreadyCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(Number(amortizationLoanId), t);
-            const latePaymentInterest = (0, money_1.round2)(Math.max(0, late.amount - alreadyCharged));
+            const latePaymentInterest = (0, money_1.round2)(Math.max(0, late.amount));
             // ── 5. VALIDAÇÃO SERVER-SIDE DO VALOR (não confiar no frontend) ──
             const saldoEmFalta = (0, money_1.round2)(installmentValue - previousPaid);
             const totalDue = (0, money_1.round2)(saldoEmFalta + latePaymentInterest);
@@ -854,9 +861,9 @@ const addTranzaction = (req, res) => __awaiter(void 0, void 0, void 0, function*
                             dueDate: nextDueDate,
                             companyId: loanCompanyId,
                             referenceDate: payDate,
+                            transaction: t,
                         });
-                        const nlCharged = yield (0, paymentAllocationHelper_1.sumChargedLateInterest)(nextId, t);
-                        nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount - nlCharged));
+                        nextLateDue = (0, money_1.round2)(Math.max(0, nl.amount));
                     }
                     const nextSlice = yield (0, paymentAllocationHelper_1.computeInstallmentSlice)({
                         installment: next,

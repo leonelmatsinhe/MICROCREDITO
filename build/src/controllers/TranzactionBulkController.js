@@ -42,7 +42,6 @@ const TranzactionModel_1 = require("../database/models/TranzactionModel");
 const AmortizationLoanModel_1 = require("../database/models/AmortizationLoanModel");
 const LoanModel_1 = require("../database/models/LoanModel");
 const sequelize_1 = require("sequelize");
-const calculateLateAmount_1 = require("../utils/calculateLateAmount");
 const paymentMethodMap_1 = require("../utils/paymentMethodMap");
 const money_1 = require("../utils/money");
 const lateInterestService_1 = require("../services/lateInterestService");
@@ -134,21 +133,24 @@ const addTranzactionBulk = (req, res) => __awaiter(void 0, void 0, void 0, funct
         // Motor V2 (company_penalty_rules) com fallback companies.forfeit:
         // propaga invalidação/limitação da mora (dias máximos + cap).
         const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(Number(loan.getDataValue("companyId")));
-        // Planeamento idêntico ao addTranzaction individual: mora do dia menos a
-        // mora já cobrada em transacções anteriores da mesma prestação.
+        // Planeamento unificado com o motor V2 (por períodos): devolve a mora
+        // líquida devida já descontando moras pagas anteriormente.
+        const { getAccruedLateInterest } = yield Promise.resolve().then(() => __importStar(require("../services/lateInterestService")));
         const planned = [];
         for (const installment of installments) {
             const amortizationLoanId = Number(installment.getDataValue("id"));
-            const calculatedInstallment = (0, calculateLateAmount_1.installmentPanification)([installment], forfeit, payDate, { maxLateDays, capPercent })[0];
-            const previousLateInterest = yield TranzactionModel_1.TranzactionModel.findAll({
-                where: { amortizationLoanId },
-                attributes: ["latePaymentInterest"],
-                raw: true,
-            });
-            const alreadyChargedLate = previousLateInterest.reduce((sum, t) => sum + (Number(t.latePaymentInterest) || 0), 0);
-            const effectiveLateInterest = Math.max(0, Number((calculatedInstallment === null || calculatedInstallment === void 0 ? void 0 : calculatedInstallment.latePaymentInterest) || 0) - alreadyChargedLate);
             const installmentValue = Number(installment.getDataValue("installment")) || 0;
             const alreadyPaid = Number(installment.getDataValue("paidAmount")) || 0;
+            const dueDate = String(installment.getDataValue("dueDate") || "").slice(0, 10);
+            const lateCalc = yield getAccruedLateInterest({
+                amortizationLoanId,
+                installmentValue,
+                paidAmount: alreadyPaid,
+                dueDate,
+                companyId: Number(loan.getDataValue("companyId")),
+                referenceDate: payDate,
+            });
+            const effectiveLateInterest = Math.max(0, Number(lateCalc.amount) || 0);
             const remaining = Math.max(0, Math.round((installmentValue - alreadyPaid) * 100) / 100);
             // Desconto de liquidação antecipada proporcional ao peso desta
             // prestação no total pendente (percentual) ou rateio do valor fixo.

@@ -20,12 +20,16 @@ import {
   submitLoanForApproval as submitLoanForApprovalService,
   markLoanDisbursed as markLoanDisbursedService,
   invalidateLoanDisbursement as invalidateLoanDisbursementService,
+  recordConcessionDateChangeEvent,
   recordLoanCreation,
   getApprovalTimeline,
   describeAuthority,
   normalizeApprovalState,
   approvalStateLabel,
 } from "../services/loanApprovalService";
+import { LoanApprovalModel } from "../database/models/LoanApprovalModel";
+import { AuditLogModel } from "../database/models/paymentsV2Models";
+import { regenerateConcessionPackage } from "../services/concessionPackageService";
 import { db } from "../database/db";
 import { DebtModel } from "../database/models/DebtModel";
 import { GuarateeAssessmentModel } from "../database/models/GuarateeAssessmentModel";
@@ -57,6 +61,124 @@ const subtractMonths = (dateStr: string, months: number): string | null => {
   const mm = String(date.getMonth() + 1).padStart(2, "0");
   const dd = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${mm}-${dd}`;
+};
+
+const MAX_CONCESSION_DATE_CHANGE_DAYS = 7;
+
+const toISODateOnly = (value: any): string | null => {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  }
+  const d = value instanceof Date ? value : new Date(value);
+  if (isNaN(d.getTime())) return null;
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const calendarDaysBetween = (fromYYYYMMDD: string, toYYYYMMDD: string): number => {
+  const f = fromYYYYMMDD.split("-").map(Number);
+  const t = toYYYYMMDD.split("-").map(Number);
+  const fromUtc = Date.UTC(f[0], f[1] - 1, f[2]);
+  const toUtc = Date.UTC(t[0], t[1] - 1, t[2]);
+  return Math.floor((toUtc - fromUtc) / 86400000);
+};
+
+const addMonthsClamped = (baseYYYYMMDD: string, monthsToAdd: number): string => {
+  const [y, m, d] = baseYYYYMMDD.split("-").map(Number);
+  const targetTotalMonths = (m - 1) + monthsToAdd;
+  const targetYear = y + Math.floor(targetTotalMonths / 12);
+  const targetMonthIndex = ((targetTotalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+  return `${targetYear}-${String(targetMonthIndex + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+};
+
+const resolveApprovedDate = (loan: any, approvalEvents: any[]): string | null => {
+  const approvals = (approvalEvents || []).filter((e: any) => String(e.event) === "APROVACAO");
+  if (approvals.length > 0) {
+    const latest = approvals[approvals.length - 1];
+    const dt = toISODateOnly(latest.createdAt);
+    if (dt) return dt;
+  }
+  const disbursements = (approvalEvents || []).filter((e: any) => String(e.event) === "DESEMBOLSO");
+  if (disbursements.length > 0) {
+    const latest = disbursements[disbursements.length - 1];
+    const dt = toISODateOnly(latest.createdAt);
+    if (dt) return dt;
+  }
+  return toISODateOnly(loan?.disbursementDate || loan?.dateCreated || loan?.createdAt);
+};
+
+const evaluateConcessionDateEligibility = (params: {
+  loan: any;
+  approvedDate: string | null;
+  paymentCount: number;
+  paidInstallmentCount: number;
+  todayStr: string;
+}) => {
+  const { loan, approvedDate, paymentCount, paidInstallmentCount, todayStr } = params;
+  const status = Number(loan?.status);
+  const renewalCount = Number(loan?.renewalCount || 0);
+  const daysSinceApproval = approvedDate ? Math.max(0, calendarDaysBetween(approvedDate, todayStr)) : null;
+  const daysRemaining =
+    daysSinceApproval !== null ? Math.max(0, MAX_CONCESSION_DATE_CHANGE_DAYS - daysSinceApproval) : 0;
+
+  if (status !== 1) {
+    return {
+      eligible: false,
+      reason: "Apenas créditos activos/desembolsados permitem alterar a data de concessão.",
+      approvedDate,
+      daysSinceApproval,
+      daysRemaining: 0,
+    };
+  }
+  if (paidInstallmentCount > 0 || paymentCount > 0) {
+    return {
+      eligible: false,
+      reason: "Não é possível alterar a data de concessão porque existem pagamentos associados a este crédito.",
+      approvedDate,
+      daysSinceApproval,
+      daysRemaining: 0,
+    };
+  }
+  if (renewalCount > 0) {
+    return {
+      eligible: false,
+      reason: "Não é possível alterar a data de concessão porque este crédito já foi renovado.",
+      approvedDate,
+      daysSinceApproval,
+      daysRemaining: 0,
+    };
+  }
+  if (daysSinceApproval === null) {
+    return {
+      eligible: false,
+      reason: "Não foi possível determinar a data de aprovação do crédito.",
+      approvedDate: null,
+      daysSinceApproval: null,
+      daysRemaining: 0,
+    };
+  }
+  if (daysSinceApproval > MAX_CONCESSION_DATE_CHANGE_DAYS) {
+    return {
+      eligible: false,
+      reason: `Prazo de ${MAX_CONCESSION_DATE_CHANGE_DAYS} dias após a aprovação expirado (${daysSinceApproval} dias decorridos desde ${approvedDate}).`,
+      approvedDate,
+      daysSinceApproval,
+      daysRemaining: 0,
+    };
+  }
+  return {
+    eligible: true,
+    reason: null,
+    approvedDate,
+    daysSinceApproval,
+    daysRemaining,
+  };
 };
 
 // Regra de capacidade de pagamento (1/3 do rendimento) — extraída para
@@ -1097,11 +1219,39 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       .map((a: any) => Number(a.id));
     const overviewPaymentsMap = await loadInstallmentPaymentHistories(openOverviewAmortIds);
 
+    // Eventos de aprovação/desembolso (para regra dos 7 dias na alteração da data de concessão)
+    const approvalEventsRows: any[] = (await LoanApprovalModel.findAll({
+      where: {
+        loanId: { [Op.in]: loanIds },
+        event: { [Op.in]: ["APROVACAO", "DESEMBOLSO"] },
+      },
+      attributes: ["id", "loanId", "event", "createdAt"],
+      order: [["id", "ASC"]],
+      raw: true,
+    })) as any[];
+    const approvalsByLoan: Record<number, any[]> = {};
+    approvalEventsRows.forEach((ev: any) => {
+      (approvalsByLoan[Number(ev.loanId)] = approvalsByLoan[Number(ev.loanId)] || []).push(ev);
+    });
+
+    // Contagem total de registos de pagamento por crédito (qualquer estado,
+    // garantindo a condição "sem nenhum registo de pagamento associado")
+    const allTxRows: any[] = (await TranzactionModel.findAll({
+      where: { loanId: { [Op.in]: loanIds } },
+      attributes: ["loanId"],
+      raw: true,
+    })) as any[];
+    const allTxCountByLoan: Record<number, number> = {};
+    allTxRows.forEach((t: any) => {
+      const lid = Number(t.loanId);
+      allTxCountByLoan[lid] = (allTxCountByLoan[lid] || 0) + 1;
+    });
+
     // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
     const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } =
       await getLegacyPenaltyParams(companyIdNum);
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = toISODateOnly(new Date()) || new Date().toISOString().slice(0, 10);
 
     const result = loans.map((loan: any) => {
       const plain = loan.toJSON ? loan.toJSON() : loan;
@@ -1190,6 +1340,22 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
       amountInDebt = Math.round(amountInDebt * 100) / 100;
       overdueAmount = Math.round(overdueAmount * 100) / 100;
 
+      const paidOrPartialCount = amorts.filter(
+        (a: any) => Number(a.paidAmount) > 0 || [1, -1].includes(Number(a.status))
+      ).length;
+      const totalPaymentRecords = allTxCountByLoan[Number(loan.id)] || 0;
+      const approvedDate = resolveApprovedDate(
+        { ...plain, disbursementDate },
+        approvalsByLoan[Number(loan.id)] || []
+      );
+      const dateChangeEligibility = evaluateConcessionDateEligibility({
+        loan: plain,
+        approvedDate,
+        paymentCount: totalPaymentRecords,
+        paidInstallmentCount: paidOrPartialCount,
+        todayStr,
+      });
+
       return {
         ...plain,
         customerName: customer?.customerName || `Conta ${plain.accountNumber}`,
@@ -1214,6 +1380,11 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
         firstDueDate,
         finalDueDate,
         disbursementDate,
+        approvedDate: dateChangeEligibility.approvedDate,
+        daysSinceApproval: dateChangeEligibility.daysSinceApproval,
+        daysRemainingForDateChange: dateChangeEligibility.daysRemaining,
+        canChangeConcessionDate: dateChangeEligibility.eligible,
+        changeConcessionDateBlockedReason: dateChangeEligibility.reason,
       };
     });
 
@@ -1224,75 +1395,217 @@ const findAllLoansOverview = async (req: Request, res: Response) => {
   }
 };
 
-// Actualizar datas das prestações com base na nova data de desembolso
+// Actualizar data de concessão/desembolso, datas das prestações e re-emitir
+// os 4 documentos legais do pacote de concessão (contrato, garantias, plano inicial, termo).
+// Condições obrigatórias:
+//   1) Crédito activo/desembolsado (status = 1);
+//   2) Aprovado no máximo há 7 dias;
+//   3) Nenhum registo de pagamento associado (nem prestação paga/parcial, nem renovação).
 const updateLoanInstallmentDates = async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { disbursementDate } = req.body;
+  const { id } = req.params;
+  const { disbursementDate, reason } = req.body || {};
 
-    if (!disbursementDate) {
-      return res.status(400).json({
+  const newDateStr = toISODateOnly(disbursementDate);
+  if (!newDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(newDateStr)) {
+    return res.status(400).json({
+      success: false,
+      message: "Data de concessão inválida. Use o formato YYYY-MM-DD.",
+    });
+  }
+
+  const actor = await actorFromRequest(req);
+  const transaction = await db.transaction();
+
+  try {
+    const loan: any = await LoanModel.findByPk(id, { transaction });
+    if (!loan) {
+      await transaction.rollback();
+      return res.status(404).json({
         success: false,
-        message: "Data de desembolso é obrigatória.",
+        message: "Crédito não encontrado.",
       });
     }
 
-    // Buscar o loan para obter informações
-    const loan: any = await LoanModel.findByPk(id);
-    if (!loan) {
-      return res.status(404).json({
+    if (actor?.companyId && Number(actor.companyId) !== Number(loan.companyId)) {
+      await transaction.rollback();
+      return res.status(403).json({
         success: false,
-        message: "Empréstimo não encontrado.",
+        message: "Não tem permissão para alterar créditos de outra empresa.",
       });
     }
 
     // Buscar todas as prestações — ordem cronológica (data de vencimento)
-    const installments = await AmorizationLoanModel.findAll({
+    const installments: any[] = await AmorizationLoanModel.findAll({
       where: { loanId: id },
       order: [["dueDate", "ASC"], ["id", "ASC"]],
+      transaction,
     });
 
     if (!installments || installments.length === 0) {
+      await transaction.rollback();
       return res.status(404).json({
         success: false,
-        message: "Nenhuma prestação encontrada para este empréstimo.",
+        message: "Nenhuma prestação encontrada para este crédito.",
       });
     }
 
-    // Calcular novas datas com base na data de desembolso
-    const baseDate = new Date(disbursementDate);
-    const updates: Promise<any>[] = [];
+    const installmentIds = installments.map((inst: any) => Number(inst.id));
+    const paidInstallmentCount = installments.filter(
+      (inst: any) => Number(inst.paidAmount) > 0 || [1, -1].includes(Number(inst.status))
+    ).length;
+
+    const paymentWhere: any = installmentIds.length > 0
+      ? {
+          [Op.or]: [
+            { loanId: id },
+            { amortizationLoanId: { [Op.in]: installmentIds } },
+          ],
+        }
+      : { loanId: id };
+
+    const paymentCount = await TranzactionModel.count({
+      where: paymentWhere,
+      transaction,
+    });
+
+    const approvalEvents: any[] = (await LoanApprovalModel.findAll({
+      where: {
+        loanId: id,
+        event: { [Op.in]: ["APROVACAO", "DESEMBOLSO"] },
+      },
+      attributes: ["id", "event", "createdAt"],
+      order: [["id", "ASC"]],
+      transaction,
+      raw: true,
+    })) as any[];
+
+    const todayStr = toISODateOnly(new Date()) || new Date().toISOString().slice(0, 10);
+    const approvedDate = resolveApprovedDate(loan, approvalEvents);
+    const eligibility = evaluateConcessionDateEligibility({
+      loan,
+      approvedDate,
+      paymentCount,
+      paidInstallmentCount,
+      todayStr,
+    });
+
+    if (!eligibility.eligible) {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        code: "CONCESSION_DATE_CHANGE_BLOCKED",
+        message: eligibility.reason || "Não é permitido alterar a data de concessão deste crédito.",
+        approvedDate: eligibility.approvedDate,
+        daysSinceApproval: eligibility.daysSinceApproval,
+      });
+    }
+
+    const previousDisbursementDate =
+      toISODateOnly(loan.disbursementDate) ||
+      (installments[0]?.dueDate ? subtractMonths(String(installments[0].dueDate), 1) : null) ||
+      toISODateOnly(loan.dateCreated);
+    const oldDueDates = installments.map((inst: any) => String(inst.dueDate || "").slice(0, 10));
+    const newDueDates: string[] = [];
 
     for (let i = 0; i < installments.length; i++) {
-      const newDueDate = new Date(baseDate);
-      newDueDate.setMonth(newDueDate.getMonth() + (i + 1));
-
-      // Converter para string YYYY-MM-DD (formato esperado pelo model)
-      const dueDateStr = newDueDate.toISOString().split('T')[0];
-
+      const dueDateStr = addMonthsClamped(newDateStr, i + 1);
+      newDueDates.push(dueDateStr);
       const installment: any = installments[i];
-      updates.push(
-        AmorizationLoanModel.update(
-          { dueDate: dueDateStr },
-          { where: { id: installment.id } }
-        )
+      await AmorizationLoanModel.update(
+        {
+          dueDate: dueDateStr,
+          mora_amount: 0,
+          mora_days: 0,
+        },
+        { where: { id: installment.id }, transaction }
       );
     }
 
-    await Promise.all(updates);
+    await loan.update({ disbursementDate: newDateStr }, { transaction });
+    await transaction.commit();
 
-    // Persistir a data de desembolso que serviu de base ao novo plano
-    await loan.update({ disbursementDate: String(disbursementDate).slice(0, 10) });
+    // Re-emitir os 4 documentos legais (contrato, garantias, plano inicial, termo)
+    let concessionPackage: any = null;
+    try {
+      concessionPackage = await regenerateConcessionPackage({
+        loanId: Number(loan.id),
+        companyId: Number(loan.companyId),
+        updatedBy: actor?.id ?? null,
+        ip: req.ip || null,
+        previousDate: previousDisbursementDate,
+        newDate: newDateStr,
+        reason: reason ? String(reason).trim() : null,
+      });
+    } catch (pkgError: any) {
+      console.error(`[Concessao] Falha ao actualizar documentos legais do crédito #${loan.id}:`, pkgError?.message || pkgError);
+      return res.status(500).json({
+        success: false,
+        message: "A data de concessão foi alterada, mas ocorreu um erro ao actualizar os documentos legais. Tente novamente.",
+      });
+    }
+
+    // Registo na linha do tempo de aprovação e audit_log (best-effort)
+    try {
+      const noteParts = [
+        `Data de concessão alterada de ${previousDisbursementDate || "—"} para ${newDateStr}.`,
+        "Documentos legais actualizados (contrato, garantias, plano inicial e termo).",
+      ];
+      if (reason && String(reason).trim()) {
+        noteParts.push(`Motivo: ${String(reason).trim()}`);
+      }
+      await recordConcessionDateChangeEvent({
+        loanId: Number(loan.id),
+        actor,
+        notes: noteParts.join(" "),
+      });
+    } catch (timelineError: any) {
+      console.error("[Alçadas] Falha ao registar alteração de data na linha do tempo:", timelineError?.message || timelineError);
+    }
+
+    try {
+      await AuditLogModel.create({
+        user_id: actor?.id ?? null,
+        company_id: Number(loan.companyId),
+        ip: req.ip || null,
+        action: "LOAN_CONCESSION_DATE_UPDATED",
+        entity: "customer_loans",
+        entity_id: Number(loan.id),
+        before_data: {
+          disbursementDate: previousDisbursementDate,
+          dueDates: oldDueDates,
+        },
+        after_data: {
+          disbursementDate: newDateStr,
+          dueDates: newDueDates,
+          package_hash: concessionPackage?.package_hash || null,
+          reason: reason ? String(reason).trim() : null,
+        },
+      } as any);
+    } catch { /* audit best-effort */ }
 
     return res.status(200).json({
       success: true,
-      message: `Datas de ${installments.length} prestações actualizadas com sucesso.`,
+      message: `Data de concessão alterada para ${newDateStr.split("-").reverse().join("/")}. Prestações e documentos legais (contrato, garantias, plano inicial e termo) actualizados com sucesso.`,
+      disbursementDate: newDateStr,
+      firstDueDate: newDueDates[0] || null,
+      finalDueDate: newDueDates[newDueDates.length - 1] || null,
+      updatedInstallments: installments.length,
+      concessionPackage: concessionPackage
+        ? {
+            id: concessionPackage.id,
+            package_hash: concessionPackage.package_hash,
+            docs: Object.keys(concessionPackage.docs || {}),
+          }
+        : null,
     });
   } catch (error: any) {
-    console.error("Erro ao actualizar datas:", error);
+    try {
+      await transaction.rollback();
+    } catch { /* already committed or rolled back */ }
+    console.error("Erro ao actualizar data de concessão:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "Erro ao actualizar datas das prestações.",
+      message: error.message || "Erro ao actualizar a data de concessão e os documentos legais.",
     });
   }
 };

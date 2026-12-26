@@ -78,6 +78,11 @@ const fmtMoney = (value) => {
 const fmtDateShort = (dateStr) => {
     if (!dateStr)
         return "-";
+    const raw = String(dateStr).trim();
+    const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+        return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+    }
     const d = new Date(dateStr);
     if (isNaN(d.getTime()))
         return "-";
@@ -370,9 +375,24 @@ const loadLegalDocsData = (loanId) => __awaiter(void 0, void 0, void 0, function
         where: { loanId },
         order: [["dueDate", "ASC"], ["id", "ASC"]],
     });
-    // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-    const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyId);
-    const amortizations = (0, calculateLateAmount_1.installmentPanification)(amorts, forfeit, undefined, { maxLateDays, capPercent });
+    // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+    const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyId);
+    const { loadInstallmentPaymentHistories } = yield Promise.resolve().then(() => __importStar(require("./lateInterestService")));
+    const legalPaymentsMap = yield loadInstallmentPaymentHistories(amorts.map((a) => Number(a.getDataValue ? a.getDataValue("id") : a.id)));
+    const legalMoraFreeze = {
+        loanStatus: Number(loan.getDataValue("status")),
+        moraFrozen: Boolean(loan.getDataValue("moraFrozen")),
+        moraFrozenMode: loan.getDataValue("moraFrozenMode") || null,
+        moraFrozenAt: loan.getDataValue("moraFrozenAt") ? String(loan.getDataValue("moraFrozenAt")).slice(0, 10) : null,
+    };
+    const amortizations = (0, calculateLateAmount_1.installmentPanification)(amorts, forfeit, undefined, {
+        maxLateDays,
+        capPercent,
+        graceDays,
+        businessDaysOnly,
+        paymentsByInstallment: legalPaymentsMap,
+        moraFreeze: legalMoraFreeze,
+    });
     const guarantees = yield GuarateeAssessmentModel_1.GuarateeAssessmentModel.findAll({
         where: { loanId },
         order: [["id", "DESC"]],
@@ -669,6 +689,43 @@ const buildExtractoCredito = (ctx, data) => {
         });
         y += 8;
     }
+    // 4.b NOTA DE ESCLARECIMENTO — PARAGEM DE MORA / SANEAMENTO DE DÍVIDA
+    const isMoraFrozenDoc = Boolean(loan === null || loan === void 0 ? void 0 : loan.moraFrozen) || Number(loan === null || loan === void 0 ? void 0 : loan.status) === 4;
+    if (isMoraFrozenDoc) {
+        if (y + 75 > ctx.contentBottom) {
+            doc.addPage();
+            ctx.contentBottom = doc.page.height - doc.page.margins.bottom - 20;
+            y = doc.page.margins.top;
+        }
+        const modeRaw = Number(loan === null || loan === void 0 ? void 0 : loan.status) === 4 ? "WRITE_OFF" : String((loan === null || loan === void 0 ? void 0 : loan.moraFrozenMode) || "FREEZE").toUpperCase();
+        const modeTitle = modeRaw === "WRITE_OFF"
+            ? "NOTA DE ESCLARECIMENTO — DÍVIDA SANEADA / ABATIDA COMO INCOBRÁVEL"
+            : modeRaw === "WAIVE"
+                ? "NOTA DE ESCLARECIMENTO — CONTAGEM DE MORA PARADA E MORA PERDOADA/ZERADA"
+                : "NOTA DE ESCLARECIMENTO — CONTAGEM DE MORA DIÁRIA PARADA (CONGELADA)";
+        const noteBody = String((loan === null || loan === void 0 ? void 0 : loan.writtenOffNote) || (loan === null || loan === void 0 ? void 0 : loan.moraFrozenNote) || "Sem observação registada.").trim();
+        const cutDate = (loan === null || loan === void 0 ? void 0 : loan.moraFrozenAt) ? String(loan.moraFrozenAt).slice(0, 10) : "—";
+        const responsible = String((loan === null || loan === void 0 ? void 0 : loan.writtenOffByName) || (loan === null || loan === void 0 ? void 0 : loan.moraFrozenByName) || "Equipa de Crédito").trim();
+        const extraAmounts = modeRaw === "WRITE_OFF"
+            ? `\nSaldo devedor saneado: ${Number((loan === null || loan === void 0 ? void 0 : loan.writtenOffAmount) || 0).toFixed(2)} MZN  |  Mora encerrada: ${Number((loan === null || loan === void 0 ? void 0 : loan.writtenOffMora) || 0).toFixed(2)} MZN`
+            : "";
+        y = drawTable(ctx, {
+            x: left,
+            y,
+            widths: [width],
+            aligns: ["left"],
+            rows: [
+                [
+                    plainTextCell(`${modeTitle}\n` +
+                        `Data de corte da paragem: ${cutDate}  |  Responsável: ${responsible}${extraAmounts}\n` +
+                        `Esclarecimento / Motivo: ${noteBody}`, { align: "left", fontSize: 8, bold: false }),
+                ],
+            ],
+            padY: 6,
+            outerWidth: 0.75,
+        });
+        y += 8;
+    }
     // 5. AUTENTICAÇÃO, TERMOS LEGAIS E ASSINATURAS
     if (y + 65 > ctx.contentBottom) {
         doc.addPage();
@@ -774,8 +831,9 @@ const buildPlanoAmortizacao = (ctx, data) => {
         return idx === amortList.length - 1 ? 0 : saldoCapitalLinha;
     });
     const planWidths = [40, 82, 75, 82, 84, 80, 80];
+    const concessaoDateStr = fmtDateShort(loan.getDataValue("disbursementDate") || loan.getDataValue("dateCreated"));
     doc.font("Helvetica-Bold").fontSize(9).fillColor(COLORS.navy);
-    doc.text(`PLANO DE AMORTIZAÇÃO (${amortizations.length} prestações)`, left, y, { lineBreak: false });
+    doc.text(`PLANO DE AMORTIZAÇÃO (${amortizations.length} prestações) — Data de Concessão: ${concessaoDateStr}`, left, y, { lineBreak: false });
     y += 9 * 1.3 + 5;
     const planRows = amortizations.map((row, idx) => {
         var _a, _b;
@@ -1006,7 +1064,7 @@ const buildContratoConcessao = (ctx, data) => {
     // Data e assinaturas — duas colunas no mesmo Y, com página nova se não couber
     doc.moveDown(2);
     doc.font("Helvetica").fontSize(8).fillColor("#000000");
-    doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
+    doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
     doc.moveDown(3);
     const SIG_H = 70;
     let signY = doc.y + 10;
@@ -1090,7 +1148,7 @@ const buildTermoCompromisso = (ctx, data) => {
     para(ctx, "Sendo expressão da verdade e sem qualquer coação, firmo presente.", { size: 10 });
     doc.moveDown(1.2);
     doc.font("Helvetica").fontSize(10).fillColor("#000000");
-    doc.text(`Maputo, ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
+    doc.text(`Maputo, ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
     doc.moveDown(3);
     doc.text("……………………………………………………………………………………", { width, align: "center" });
     doc.moveDown(0.4);
@@ -1278,7 +1336,7 @@ const buildDeclaracaoGarantias = (ctx, data) => __awaiter(void 0, void 0, void 0
     doc.x = left;
     doc.moveDown(0.6);
     doc.font("Helvetica-Bold").fontSize(9).fillColor("#000000");
-    doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, left, doc.y, { width, align: "center" });
+    doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, left, doc.y, { width, align: "center" });
     doc.moveDown(1.8);
     // ── 4. ASSINATURAS ─────────────────────────────────────────────────────
     const SIG_H = 75;
@@ -1423,7 +1481,7 @@ const buildInsuranceClause = (ctx, data, info) => {
             [plainTextCell("Seguro do bem"), plainTextCell("Não")],
             [plainTextCell("Beneficiário"), plainTextCell(`${companyName} até ao saldo devedor`)],
             [plainTextCell("Prestação mensal"), plainTextCell(fmtMoney(installValue))],
-            [plainTextCell("Data do desembolso"), plainTextCell(fmtDateShort(l.getDataValue("dateCreated")))],
+            [plainTextCell("Data do desembolso"), plainTextCell(fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated")))],
             [plainTextCell("Data do vencimento"), plainTextCell(lastDue)],
         ],
         fontSize: 8, padY: 3,

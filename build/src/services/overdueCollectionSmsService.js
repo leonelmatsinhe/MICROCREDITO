@@ -54,6 +54,7 @@ const enqueueOverdueCollectionSms = (params) => __awaiter(void 0, void 0, void 0
        MAX(DATEDIFF(CURDATE(), CAST(al.dueDate AS DATE))) AS maior_atraso_dias,
        MIN(al.dueDate) AS vencimento_mais_antigo
      FROM amortization_loans al
+     JOIN customer_loans cl ON cl.id = al.loanId AND cl.status = 1
      JOIN customers c ON c.id = al.customerId
      WHERE al.companyId = :companyId
        AND al.status = 0

@@ -96,6 +96,7 @@ const roles_1 = require("./middlewares/roles");
 const ExcelExportController_1 = require("./controllers/ExcelExportController");
 const MicrocreditController = __importStar(require("./controllers/MicrocreditController"));
 const LoanRenewalController_1 = require("./controllers/LoanRenewalController");
+const LoanMoraController_1 = require("./controllers/LoanMoraController");
 const routes = express_1.default.Router();
 exports.routes = routes;
 // CAIXA DIÁRIO — sub-router isolado (tabelas cash_registers / cash_movements)
@@ -284,6 +285,10 @@ routes.post("/api/loan/:id/submit", roles_1.isStaff, LoanController_1.submitLoan
 routes.post("/api/loan/:id/approve", roles_1.isStaff, LoanController_1.approveLoan);
 routes.post("/api/loan/:id/reject", roles_1.isStaff, LoanController_1.rejectLoan);
 routes.post("/api/loan/:id/prepare-disbursement", roles_1.isStaff, LoanController_1.prepareLoanDisbursement);
+// ── PARAGEM DE MORA E SANEAMENTO / ABATE DE DÍVIDA (SITUAÇÃO EXTREMA / INCOBRÁVEL) ──
+routes.post("/api/loan/:id/mora-action", roles_1.isStaff, LoanMoraController_1.executeLoanMoraAction);
+routes.get("/api/loan/:id/mora-events", roles_1.isStaff, LoanMoraController_1.getLoanMoraEvents);
+routes.get("/api/customer/:accountNumber/mora-events", roles_1.isStaff, LoanMoraController_1.getCustomerMoraEvents);
 // ── SPRINT 6: COBRANÇA DE CAMPO + CARTEIRA POR GESTOR ──
 // O Gestor só vê/opera a sua carteira; o Admin vê tudo e o ranking por gestor.
 routes.get("/api/collection/meta", roles_1.isStaff, CollectionController_1.getCollectionMeta);
@@ -324,7 +329,7 @@ routes.get("/api/loans/overview/:companyId", LoanController_1.findAllLoansOvervi
 routes.put("/api/loan/:id/invalidate-disbursement", LoanController_1.invalidateDisbursedLoan);
 // APROVAÇÃO / ACTUALIZAÇÃO DE CRÉDITO: SEM checkCashRegisterOpen (Gestor pode aprovar sem exigir caixa aberto)
 routes.put("/api/loan/:id", LoanController_1.updateLoan);
-routes.put("/api/loan/:id/update-dates", LoanController_1.updateLoanInstallmentDates);
+routes.put("/api/loan/:id/update-dates", roles_1.isStaff, LoanController_1.updateLoanInstallmentDates);
 routes.delete("/api/loan/:id", LoanController_1.destroyLoan);
 // CRIAÇÃO DE PEDIDO DE CRÉDITO: SEM checkCashRegisterOpen
 routes.post("/api/loan", LoanController_1.createLoan);

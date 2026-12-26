@@ -1,31 +1,40 @@
 "use strict";
 /**
- * KYC — checklist de documentos do mutuário (fonte única de verdade).
+ * KYC — validação de dados obrigatórios e arquivo opcional de documentos do mutuário.
  *
  * Usada por:
  *  - GET /api/document/checklist/:accountNumber (endpoint de auditoria);
- *  - bloqueio de desembolso em POST /api/loan e POST /api/createInstallmentsLoan;
+ *  - bloqueio de concessão/desembolso em POST /api/loan e POST /api/createInstallmentsLoan;
  *  - feedback em tempo real na aba "Documentos & KYC" do mutuário.
  *
- * Regra de negócio: nenhum crédito pode ser desembolsado sem os 3 documentos
- * base (BI, NUIT e Comprovativo de Rendimento).
+ * Regra de negócio:
+ *  - OBRIGATÓRIOS para concessão e desembolso: Número do BI e Rendimentos mensais
+ *    (campos cadastrais do mutuário).
+ *  - OPCIONAIS (não bloqueiam o desembolso): NUIT (exibido como "N/D" quando vazio)
+ *    e envio de fotos ou ficheiros (BI, NUIT, Comprovativo de rendimentos,
+ *    Declaração do bairro, Foto tipo passe, Contrato autenticado).
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.evaluateKyc = exports.toCanonicalDocumentName = exports.KYC_FULL_DOCUMENTS = exports.KYC_BASE_DOCUMENTS = void 0;
-// Nomes canónicos dos documentos base (exactamente como o frontend cadastra
-// em customer_documents.documentName).
+exports.evaluateKyc = exports.toCanonicalDocumentName = exports.KYC_REQUIRED_FIELD_LABELS = exports.KYC_FULL_DOCUMENTS = exports.KYC_BASE_DOCUMENTS = void 0;
+// Tipos de documentos de apoio (todos opcionais em formato foto/ficheiro).
 exports.KYC_BASE_DOCUMENTS = [
     "BI / Passaporte / Carta de condução",
     "NUIT",
     "Comprovativo de rendimentos",
 ];
-// Lista completa (6) apresentada na aba de documentos.
+// Lista completa (6) de documentos opcionais apresentada na aba de documentos.
 exports.KYC_FULL_DOCUMENTS = [
     ...exports.KYC_BASE_DOCUMENTS,
     "Declaração do bairro",
     "Foto tipo passe",
     "Contrato autenticado",
 ];
+// Campos cadastrais obrigatórios para concessão e desembolso de crédito.
+exports.KYC_REQUIRED_FIELD_LABELS = {
+    bi: "Número do BI",
+    nuit: "NUIT",
+    monthlySalary: "Rendimentos mensais",
+};
 // Alias históricos guardados na BD antes da padronização — reconhecidos como
 // equivalentes para não bloquear mutuários antigos por diferença de texto.
 const KYC_ALIASES = {
@@ -67,15 +76,24 @@ const toCanonicalDocumentName = (documentName) => {
     return canonicalByNormalized[normalize(documentName)] || null;
 };
 exports.toCanonicalDocumentName = toCanonicalDocumentName;
+const parsePositiveSalary = (raw) => {
+    if (raw === null || raw === undefined)
+        return null;
+    const cleaned = String(raw).trim().replace(/\s+/g, "").replace(",", ".");
+    if (!cleaned)
+        return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) && num > 0 ? num : null;
+};
 /**
- * Avalia a checklist KYC a partir das linhas de customer_documents.
- * Um documento só conta se tiver ficheiro anexado (documentFileUrl).
+ * Avalia os requisitos KYC para concessão/desembolso:
+ *  - Obrigatórios: Número do BI e Rendimentos mensais (> 0) no cadastro do mutuário.
+ *  - Opcionais (não bloqueantes): NUIT (N/D se ausente) e fotos/ficheiros em customer_documents.
  */
-const evaluateKyc = (documents) => {
+const evaluateKyc = (documents, customer) => {
     const present = new Set();
     const attached = [];
     for (const doc of documents || []) {
-        // Documento só é válido para KYC se existir ficheiro físico associado.
         if (!(doc === null || doc === void 0 ? void 0 : doc.documentFileUrl))
             continue;
         attached.push(doc);
@@ -83,10 +101,30 @@ const evaluateKyc = (documents) => {
         if (canonical)
             present.add(canonical);
     }
-    const missing = exports.KYC_BASE_DOCUMENTS.filter((doc) => !present.has(doc));
+    const isPJ = String((customer === null || customer === void 0 ? void 0 : customer.customerType) || "").toUpperCase() === "PJ";
+    const biValue = isPJ
+        ? String((customer === null || customer === void 0 ? void 0 : customer.companyRepresentativeIdNumber) || (customer === null || customer === void 0 ? void 0 : customer.customerNationalId) || "").trim()
+        : String((customer === null || customer === void 0 ? void 0 : customer.customerNationalId) || "").trim();
+    const salaryValue = parsePositiveSalary(customer === null || customer === void 0 ? void 0 : customer.customerMonthlySalary);
+    const requiredFields = [
+        {
+            key: "bi",
+            label: exports.KYC_REQUIRED_FIELD_LABELS.bi,
+            filled: biValue.length > 0,
+            value: biValue || null,
+        },
+        {
+            key: "monthlySalary",
+            label: exports.KYC_REQUIRED_FIELD_LABELS.monthlySalary,
+            filled: salaryValue !== null,
+            value: salaryValue,
+        },
+    ];
+    const missing = requiredFields.filter((f) => !f.filled).map((f) => f.label);
     return {
         complete: missing.length === 0,
         missing,
+        requiredFields,
         present: [...present],
         documents: attached,
         total: attached.length,

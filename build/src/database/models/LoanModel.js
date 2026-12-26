@@ -86,4 +86,73 @@ exports.LoanModel = db_1.db.define("customer_loans", {
         defaultValue: 0,
         comment: "Número de renovações efectuadas (apenas aplicável a créditos de 1 prestação)",
     },
+    moraFrozen: {
+        type: sequelize_1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+        comment: "Indica se a contagem de juros de mora diária está parada/congelada",
+    },
+    moraFrozenMode: {
+        type: sequelize_1.DataTypes.STRING(20),
+        allowNull: true,
+        comment: "FREEZE (congelada até à data) | WAIVE (perdoada/zerada) | WRITE_OFF (dívida saneada/incobrável)",
+    },
+    moraFrozenAt: {
+        type: sequelize_1.DataTypes.DATEONLY,
+        allowNull: true,
+        get() {
+            const raw = this.getDataValue("moraFrozenAt");
+            return raw ? String(raw).slice(0, 10) : null;
+        },
+        comment: "Data de corte (YYYY-MM-DD) a partir da qual os juros de mora deixaram de contar",
+    },
+    moraFrozenReason: {
+        type: sequelize_1.DataTypes.STRING(60),
+        allowNull: true,
+        comment: "Categoria do motivo da paragem da mora",
+    },
+    moraFrozenNote: {
+        type: sequelize_1.DataTypes.TEXT,
+        allowNull: true,
+        comment: "Nota de esclarecimento obrigatória sobre a paragem da mora",
+    },
+    moraFrozenBy: {
+        type: sequelize_1.DataTypes.INTEGER,
+        allowNull: true,
+    },
+    moraFrozenByName: {
+        type: sequelize_1.DataTypes.STRING(150),
+        allowNull: true,
+    },
+    writtenOffAt: {
+        type: sequelize_1.DataTypes.DATE,
+        allowNull: true,
+        comment: "Data/hora do saneamento/abate definitivo (status = 4)",
+    },
+    writtenOffAmount: {
+        type: sequelize_1.DataTypes.DECIMAL(15, 2),
+        allowNull: true,
+        comment: "Saldo devedor (capital + juros contratuais) saneado/abatido",
+    },
+    writtenOffMora: {
+        type: sequelize_1.DataTypes.DECIMAL(15, 2),
+        allowNull: true,
+        comment: "Juros de mora encerrados/perdoados no saneamento",
+    },
+    writtenOffReason: {
+        type: sequelize_1.DataTypes.STRING(60),
+        allowNull: true,
+    },
+    writtenOffNote: {
+        type: sequelize_1.DataTypes.TEXT,
+        allowNull: true,
+    },
+    writtenOffBy: {
+        type: sequelize_1.DataTypes.INTEGER,
+        allowNull: true,
+    },
+    writtenOffByName: {
+        type: sequelize_1.DataTypes.STRING(150),
+        allowNull: true,
+    },
 });

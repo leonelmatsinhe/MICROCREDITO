@@ -79,6 +79,7 @@ export const APPROVAL_EVENTS = {
   PREPARACAO_DESEMBOLSO: "PREPARACAO_DESEMBOLSO",
   DESEMBOLSO: "DESEMBOLSO",
   INVALIDACAO_DESEMBOLSO: "INVALIDACAO_DESEMBOLSO",
+  ALTERACAO_DATA_CONCESSAO: "ALTERACAO_DATA_CONCESSAO",
 } as const;
 
 export const APPROVAL_EVENT_LABELS: Record<string, string> = {
@@ -90,6 +91,7 @@ export const APPROVAL_EVENT_LABELS: Record<string, string> = {
   PREPARACAO_DESEMBOLSO: "Desembolso preparado",
   DESEMBOLSO: "Desembolso executado",
   INVALIDACAO_DESEMBOLSO: "Desembolso invalidado",
+  ALTERACAO_DATA_CONCESSAO: "Data de concessão alterada",
 };
 
 // Eventos que invalidam aprovações anteriores (o crédito volta a precisar de
@@ -744,6 +746,21 @@ export const invalidateLoanDisbursement = async (params: {
   });
   await setState(loan, LOAN_APPROVAL_STATES.AGUARDANDO_DESEMBOLSO);
   return { state: LOAN_APPROVAL_STATES.AGUARDANDO_DESEMBOLSO };
+};
+
+/** Regista na linha do tempo a correcção da data de concessão e re-emissão documental. */
+export const recordConcessionDateChangeEvent = async (params: {
+  loanId: number;
+  actor: ApprovalActor | null;
+  notes?: string | null;
+}) => {
+  const loan = await loadLoan(params.loanId, params.actor || undefined);
+  await recordEvent({
+    loan,
+    event: APPROVAL_EVENTS.ALTERACAO_DATA_CONCESSAO,
+    actor: params.actor,
+    notes: params.notes,
+  });
 };
 
 /** Criação do crédito: rascunho ou submissão imediata. */

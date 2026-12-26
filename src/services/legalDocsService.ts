@@ -93,6 +93,11 @@ const fmtMoney = (value: any): string => {
 
 const fmtDateShort = (dateStr: any): string => {
   if (!dateStr) return "-";
+  const raw = String(dateStr).trim();
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return "-";
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
@@ -918,8 +923,9 @@ export const buildPlanoAmortizacao = (ctx: Ctx, data: LegalDocsData): void => {
   });
 
   const planWidths = [40, 82, 75, 82, 84, 80, 80];
+  const concessaoDateStr = fmtDateShort(loan.getDataValue("disbursementDate") || loan.getDataValue("dateCreated"));
   doc.font("Helvetica-Bold").fontSize(9).fillColor(COLORS.navy);
-  doc.text(`PLANO DE AMORTIZAÇÃO (${amortizations.length} prestações)`, left, y, { lineBreak: false });
+  doc.text(`PLANO DE AMORTIZAÇÃO (${amortizations.length} prestações) — Data de Concessão: ${concessaoDateStr}`, left, y, { lineBreak: false });
   y += 9 * 1.3 + 5;
 
   const planRows: Cell[][] = amortizations.map((row, idx) => {
@@ -1182,7 +1188,7 @@ export const buildContratoConcessao = (ctx: Ctx, data: LegalDocsData): void => {
   // Data e assinaturas — duas colunas no mesmo Y, com página nova se não couber
   doc.moveDown(2);
   doc.font("Helvetica").fontSize(8).fillColor("#000000");
-  doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
+  doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
   doc.moveDown(3);
 
   const SIG_H = 70;
@@ -1273,7 +1279,7 @@ export const buildTermoCompromisso = (ctx: Ctx, data: LegalDocsData): void => {
   para(ctx, "Sendo expressão da verdade e sem qualquer coação, firmo presente.", { size: 10 });
   doc.moveDown(1.2);
   doc.font("Helvetica").fontSize(10).fillColor("#000000");
-  doc.text(`Maputo, ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
+  doc.text(`Maputo, ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, { width, align: "center" });
   doc.moveDown(3);
   doc.text("……………………………………………………………………………………", { width, align: "center" });
   doc.moveDown(0.4);
@@ -1493,7 +1499,7 @@ export const buildDeclaracaoGarantias = async (ctx: Ctx, data: LegalDocsData): P
   doc.x = left;
   doc.moveDown(0.6);
   doc.font("Helvetica-Bold").fontSize(9).fillColor("#000000");
-  doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("updatedAt") || l.getDataValue("dateCreated"))}`, left, doc.y, { width, align: "center" });
+  doc.text(`Maputo, aos ${fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated"))}`, left, doc.y, { width, align: "center" });
   doc.moveDown(1.8);
 
   // ── 4. ASSINATURAS ─────────────────────────────────────────────────────
@@ -1654,7 +1660,7 @@ const buildInsuranceClause = (ctx: Ctx, data: LegalDocsData, info: { companyName
       [plainTextCell("Seguro do bem"), plainTextCell("Não")],
       [plainTextCell("Beneficiário"), plainTextCell(`${companyName} até ao saldo devedor`)],
       [plainTextCell("Prestação mensal"), plainTextCell(fmtMoney(installValue))],
-      [plainTextCell("Data do desembolso"), plainTextCell(fmtDateShort(l.getDataValue("dateCreated")))],
+      [plainTextCell("Data do desembolso"), plainTextCell(fmtDateShort(l.getDataValue("disbursementDate") || l.getDataValue("dateCreated")))],
       [plainTextCell("Data do vencimento"), plainTextCell(lastDue)],
     ],
     fontSize: 8, padY: 3,

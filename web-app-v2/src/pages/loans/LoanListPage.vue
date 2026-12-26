@@ -374,8 +374,25 @@
                 </q-btn>
               </template>
 
-              <!-- Desembolsados / Terminados: painel do mutuário + eliminar (se sem pagamentos) -->
+              <!-- Desembolsados / Terminados: alterar data de concessão (≤7 dias e sem pagamentos) + invalidar + painel + eliminar -->
               <template v-else>
+                <q-btn
+                  v-if="segment.key === 'active'"
+                  flat round dense icon="edit_calendar" size="xs"
+                  :color="props.row.canChangeConcessionDate ? 'teal-8' : 'grey-5'"
+                  :disable="!props.row.canChangeConcessionDate"
+                  @click.stop="openChangeConcessionDate(props.row)"
+                >
+                  <q-tooltip v-if="!props.row.canChangeConcessionDate">
+                    {{ props.row.changeConcessionDateBlockedReason || 'Não é possível alterar a data de concessão' }}
+                  </q-tooltip>
+                  <q-tooltip v-else>
+                    Alterar data de concessão e actualizar documentos legais
+                    <span v-if="props.row.daysRemainingForDateChange != null">
+                      (restam {{ props.row.daysRemainingForDateChange }} dia{{ props.row.daysRemainingForDateChange === 1 ? '' : 's' }})
+                    </span>
+                  </q-tooltip>
+                </q-btn>
                 <q-btn
                   v-if="segment.key === 'active'"
                   flat round dense icon="undo" size="xs"
@@ -492,6 +509,94 @@
             :loading="invalidating"
             :disable="Number(invalidatingLoan?.totalPaid) > 0"
             @click="invalidateDisbursementConfirmed"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- Alterar data de concessão e actualizar documentos legais -->
+    <q-dialog v-model="showChangeDateDialog" persistent>
+      <q-card style="border-radius: 12px; min-width: 340px; max-width: 500px; width: 100%">
+        <q-card-section class="row items-center q-pb-none">
+          <q-avatar icon="edit_calendar" color="teal-8" text-color="white" size="40px" />
+          <div class="q-ml-md">
+            <div class="text-h6">Alterar Data de Concessão</div>
+            <div class="text-caption text-grey-6">
+              {{ changingDateLoan?.customerName }} · Conta {{ changingDateLoan?.accountNumber }}
+            </div>
+          </div>
+        </q-card-section>
+
+        <q-card-section class="q-gutter-sm">
+          <div class="row q-col-gutter-sm text-caption bg-grey-1 q-pa-sm" style="border-radius: 8px">
+            <div class="col-6">
+              <div class="text-grey-6">Data actual de concessão</div>
+              <div class="text-weight-bold">{{ formatDateShort(changingDateLoan?.disbursementDate) || '—' }}</div>
+            </div>
+            <div class="col-6">
+              <div class="text-grey-6">Aprovado em</div>
+              <div class="text-weight-bold">
+                {{ formatDateShort(changingDateLoan?.approvedDate) || '—' }}
+                <span v-if="changingDateLoan?.daysRemainingForDateChange != null" class="text-teal-8">
+                  ({{ changingDateLoan.daysRemainingForDateChange }}d restante{{ changingDateLoan.daysRemainingForDateChange === 1 ? '' : 's' }})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <q-input
+            v-model="changeDateForm.disbursementDate"
+            outlined
+            dense
+            type="date"
+            label="Nova data de concessão *"
+            :disable="changingDate"
+          />
+
+          <div
+            v-if="changeDatePreview"
+            class="row q-col-gutter-sm text-caption bg-teal-1 text-teal-10 q-pa-sm"
+            style="border-radius: 8px"
+          >
+            <div class="col-6">
+              <div>Nova 1.ª prestação</div>
+              <div class="text-weight-bold">{{ formatDateShort(changeDatePreview.firstDueDate) }}</div>
+            </div>
+            <div class="col-6">
+              <div>Novo vencimento final</div>
+              <div class="text-weight-bold">{{ formatDateShort(changeDatePreview.finalDueDate) }}</div>
+            </div>
+          </div>
+
+          <q-input
+            v-model="changeDateForm.reason"
+            outlined
+            dense
+            type="textarea"
+            rows="2"
+            label="Motivo da alteração (opcional)"
+            placeholder="Ex.: Correcção da data efectiva de entrega do valor"
+            :disable="changingDate"
+          />
+
+          <q-banner dense rounded class="bg-blue-1 text-blue-10 text-caption">
+            <template v-slot:avatar><q-icon name="description" size="18px" /></template>
+            Ao confirmar, todas as datas de vencimento das prestações serão recalculadas e os 4 documentos legais serão actualizados automaticamente:
+            <strong>Contrato de Concessão, Declaração de Garantias, Plano Inicial e Termo de Compromisso</strong>.
+          </q-banner>
+        </q-card-section>
+
+        <q-card-actions align="right" class="q-pa-md">
+          <q-btn flat label="Cancelar" color="grey" :disable="changingDate" v-close-popup />
+          <q-btn
+            unelevated
+            no-caps
+            label="Actualizar data e documentos"
+            color="teal-8"
+            icon="save"
+            :loading="changingDate"
+            :disable="!changeDateForm.disbursementDate"
+            @click="confirmChangeConcessionDate"
           />
         </q-card-actions>
       </q-card>
@@ -911,6 +1016,10 @@ const deleting = ref(false)
 const showInvalidateConfirm = ref(false)
 const invalidatingLoan = ref(null)
 const invalidating = ref(false)
+const showChangeDateDialog = ref(false)
+const changingDateLoan = ref(null)
+const changingDate = ref(false)
+const changeDateForm = ref({ disbursementDate: '', reason: '' })
 
 // ─── Revisão de documentos / aprovação (tab Pendentes) ───
 const showReview = ref(false)
@@ -1444,6 +1553,71 @@ async function invalidateDisbursementConfirmed() {
     })
   } finally {
     invalidating.value = false
+  }
+}
+
+function addMonthsClampedISO(baseYYYYMMDD, monthsToAdd) {
+  const m = String(baseYYYYMMDD || '').match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return ''
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  const totalMonths = (mo - 1) + monthsToAdd
+  const targetYear = y + Math.floor(totalMonths / 12)
+  const targetMonthIndex = ((totalMonths % 12) + 12) % 12
+  const lastDay = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate()
+  const day = Math.min(d, lastDay)
+  return `${targetYear}-${String(targetMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+const changeDatePreview = computed(() => {
+  const base = changeDateForm.value.disbursementDate
+  const loan = changingDateLoan.value
+  if (!base || !loan) return null
+  const n = Math.max(1, Number(loan.installmentsCount || loan.numberOfInstallments) || 1)
+  return {
+    firstDueDate: addMonthsClampedISO(base, 1),
+    finalDueDate: addMonthsClampedISO(base, n)
+  }
+})
+
+function openChangeConcessionDate(row) {
+  changingDateLoan.value = row
+  changeDateForm.value = {
+    disbursementDate: normDate(row.disbursementDate) || normDate(row.dateCreated) || '',
+    reason: ''
+  }
+  showChangeDateDialog.value = true
+}
+
+async function confirmChangeConcessionDate() {
+  const loan = changingDateLoan.value
+  if (!loan || !changeDateForm.value.disbursementDate) return
+
+  changingDate.value = true
+  try {
+    const { data } = await api.put(`/api/loan/${loan.id}/update-dates`, {
+      disbursementDate: changeDateForm.value.disbursementDate,
+      reason: changeDateForm.value.reason?.trim() || undefined
+    })
+    $q.notify({
+      type: 'positive',
+      message: data?.message || 'Data de concessão e documentos legais actualizados com sucesso.',
+      position: 'top',
+      timeout: 6000
+    })
+    showChangeDateDialog.value = false
+    changingDateLoan.value = null
+    await fetchLoans()
+  } catch (error) {
+    $q.notify({
+      type: 'negative',
+      message: error.response?.data?.message || 'Erro ao alterar data de concessão.',
+      position: 'top',
+      timeout: 8000
+    })
+  } finally {
+    changingDate.value = false
   }
 }
 

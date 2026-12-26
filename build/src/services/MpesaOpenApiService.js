@@ -49,8 +49,6 @@ const TranzactionModel_1 = require("../database/models/TranzactionModel");
 const DebtModel_1 = require("../database/models/DebtModel");
 const NotificationModel_1 = require("../database/models/NotificationModel");
 const TranzactionController_1 = require("../controllers/TranzactionController");
-const lateInterestService_1 = require("./lateInterestService");
-const calculateLateAmount_1 = require("../utils/calculateLateAmount");
 const round2 = (value) => {
     const num = Number(value);
     return Number.isFinite(num) ? Math.round(num * 100) / 100 : 0;
@@ -135,10 +133,16 @@ const initiateC2BPayment = (params) => __awaiter(void 0, void 0, void 0, functio
     if (remaining <= 0) {
         throw new Error("Não existe saldo em dívida nesta prestação.");
     }
-    // Cálculo de mora oficial
-    const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyId);
-    const calculatedInstallment = (0, calculateLateAmount_1.installmentPanification)([Object.assign(Object.assign({}, installment.toJSON()), { paidAmount: alreadyPaid })], forfeit, undefined, { maxLateDays, capPercent })[0];
-    const currentLateInterest = round2(Number((calculatedInstallment === null || calculatedInstallment === void 0 ? void 0 : calculatedInstallment.latePaymentInterest) || 0));
+    // Cálculo de mora oficial (motor unificado por períodos)
+    const { getAccruedLateInterest } = yield Promise.resolve().then(() => __importStar(require("./lateInterestService")));
+    const lateCalc = yield getAccruedLateInterest({
+        amortizationLoanId: Number(amortizationLoanId),
+        installmentValue,
+        paidAmount: alreadyPaid,
+        dueDate: String(installment.dueDate || "").slice(0, 10),
+        companyId,
+    });
+    const currentLateInterest = round2(Number(lateCalc.amount || 0));
     const currentTotalDue = round2(remaining + currentLateInterest);
     // Prestação seguinte para eventual troco
     const nextInstallment = yield AmortizationLoanModel_1.AmorizationLoanModel.findOne({

@@ -169,10 +169,19 @@ const getDashboardOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
             return remaining;
         };
         // Parâmetros de penalização de mora da empresa
-        const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
+        const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
         // Prestações em aberto (0 = pendente, -1 = parcial)
         const openInstallments = amortizations.filter((a) => [0, -1].includes(Number(a.status)));
-        const calculatedInstallments = (0, calculateLateAmount_1.installmentPanification)(openInstallments, forfeit, undefined, { maxLateDays, capPercent });
+        const dashPaymentsMap = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(openInstallments.map((a) => Number(a.id)));
+        const dashMoraFreezeMap = yield (0, lateInterestService_1.loadLoanMoraFreezeMap)(openInstallments.map((a) => Number(a.loanId)));
+        const calculatedInstallments = (0, calculateLateAmount_1.installmentPanification)(openInstallments, forfeit, undefined, {
+            maxLateDays,
+            capPercent,
+            graceDays,
+            businessDaysOnly,
+            paymentsByInstallment: dashPaymentsMap,
+            moraFreezeByLoan: dashMoraFreezeMap,
+        });
         // Identificar atrasos e escalões de mora (Aging)
         const overdueRows = calculatedInstallments
             .map((a) => {

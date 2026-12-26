@@ -896,9 +896,64 @@ const runMigrations = () => __awaiter(void 0, void 0, void 0, function* () {
     // mora (regras por empresa + accrual diário) e crédito a favor do cliente.
     yield migratePaymentsV2(results);
     yield migrateMicrocredit(results);
+    yield migrateMoraFreezeAndWriteOff(results);
     return results;
 });
 exports.runMigrations = runMigrations;
+/**
+ * PARAGEM DE MORA E SANEAMENTO / ABATE DE DÍVIDA (SITUAÇÃO EXTREMA / INCOBRÁVEL)
+ * Adiciona colunas de congelamento/perdão de mora e write-off em `customer_loans`
+ * e cria tabela de auditoria `loan_mora_events` para notas de esclarecimento.
+ */
+const migrateMoraFreezeAndWriteOff = (results) => __awaiter(void 0, void 0, void 0, function* () {
+    yield addColumnIfMissing("customer_loans", "moraFrozen", "TINYINT(1) NOT NULL DEFAULT 0", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenMode", "VARCHAR(20) NULL", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenAt", "DATE NULL", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenReason", "VARCHAR(60) NULL", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenNote", "TEXT NULL", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenBy", "INT NULL", results);
+    yield addColumnIfMissing("customer_loans", "moraFrozenByName", "VARCHAR(150) NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffAt", "DATETIME NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffAmount", "DECIMAL(15,2) NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffMora", "DECIMAL(15,2) NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffReason", "VARCHAR(60) NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffNote", "TEXT NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffBy", "INT NULL", results);
+    yield addColumnIfMissing("customer_loans", "writtenOffByName", "VARCHAR(150) NULL", results);
+    if (!(yield hasTable("loan_mora_events"))) {
+        try {
+            yield db_1.db.query(`
+        CREATE TABLE loan_mora_events (
+          id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          companyId INT NOT NULL,
+          loanId INT NOT NULL,
+          customerId INT NULL,
+          accountNumber INT NULL,
+          action VARCHAR(30) NOT NULL,
+          reasonCode VARCHAR(60) NULL,
+          note TEXT NOT NULL,
+          effectiveDate DATE NOT NULL,
+          moraAtAction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+          principalAtAction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+          userId INT NULL,
+          userName VARCHAR(150) NULL,
+          createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          INDEX idx_lme_loan (loanId),
+          INDEX idx_lme_company_account (companyId, accountNumber)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+            results.applied += 1;
+            console.log("[Migration] Tabela loan_mora_events criada");
+        }
+        catch (error) {
+            results.errors.push(`CREATE loan_mora_events: ${(error === null || error === void 0 ? void 0 : error.message) || error}`);
+            console.error("[Migration] Erro ao criar loan_mora_events:", (error === null || error === void 0 ? void 0 : error.message) || error);
+        }
+    }
+    else {
+        results.skipped += 1;
+    }
+});
 /**
  * PAGAMENTOS V2 — todas as estruturas novas do módulo de pagamentos.
  * Idempotente: cada bloco verifica a existência antes de criar.

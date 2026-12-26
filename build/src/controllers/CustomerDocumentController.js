@@ -54,23 +54,39 @@ const getDocumentChecklist = (req, res) => __awaiter(void 0, void 0, void 0, fun
         if (!accountNumber) {
             return res.status(400).json({ success: false, message: "accountNumber é obrigatório." });
         }
-        const documents = yield CustomerDocumentsModel_1.CustomerDocumentsModel.findAll({
-            where: Object.assign({ accountNumber: Number(accountNumber) }, (companyId ? { companyId } : {})),
-            order: [["id", "DESC"]],
-        });
-        const evaluation = (0, kycDocuments_1.evaluateKyc)((documents || []).map((d) => d.toJSON ? d.toJSON() : d));
+        const [documents, customer] = yield Promise.all([
+            CustomerDocumentsModel_1.CustomerDocumentsModel.findAll({
+                where: Object.assign({ accountNumber: Number(accountNumber) }, (companyId ? { companyId } : {})),
+                order: [["id", "DESC"]],
+            }),
+            CustomerModel_1.CustomerModel.findOne({
+                where: Object.assign({ accountNumber: Number(accountNumber) }, (companyId ? { companyId } : {})),
+                attributes: [
+                    "id",
+                    "customerType",
+                    "customerNationalId",
+                    "companyRepresentativeIdNumber",
+                    "customerNuit",
+                    "customerMonthlySalary",
+                ],
+                raw: true,
+            }),
+        ]);
+        const evaluation = (0, kycDocuments_1.evaluateKyc)((documents || []).map((d) => (d.toJSON ? d.toJSON() : d)), customer);
         return res.status(200).json({
             success: true,
             result: {
                 accountNumber: Number(accountNumber),
                 complete: evaluation.complete,
                 missing: evaluation.missing,
+                requiredFields: evaluation.requiredFields,
                 present: evaluation.present,
                 total: evaluation.total,
                 documents: evaluation.documents,
                 checklist: kycDocuments_1.KYC_FULL_DOCUMENTS.map((name) => ({
                     name,
                     uploaded: evaluation.present.includes(name),
+                    optional: true,
                 })),
             },
         });

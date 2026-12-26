@@ -46,6 +46,9 @@ const lateInterestService_1 = require("../services/lateInterestService");
 const capacityRule_1 = require("../utils/capacityRule");
 const requestActor_1 = require("../utils/requestActor");
 const loanApprovalService_1 = require("../services/loanApprovalService");
+const LoanApprovalModel_1 = require("../database/models/LoanApprovalModel");
+const paymentsV2Models_1 = require("../database/models/paymentsV2Models");
+const concessionPackageService_1 = require("../services/concessionPackageService");
 const db_1 = require("../database/db");
 const DebtModel_1 = require("../database/models/DebtModel");
 const GuarateeAssessmentModel_1 = require("../database/models/GuarateeAssessmentModel");
@@ -73,22 +76,140 @@ const subtractMonths = (dateStr, months) => {
     const dd = String(date.getDate()).padStart(2, "0");
     return `${date.getFullYear()}-${mm}-${dd}`;
 };
+const MAX_CONCESSION_DATE_CHANGE_DAYS = 7;
+const toISODateOnly = (value) => {
+    if (!value)
+        return null;
+    if (typeof value === "string") {
+        const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m)
+            return `${m[1]}-${m[2]}-${m[3]}`;
+    }
+    const d = value instanceof Date ? value : new Date(value);
+    if (isNaN(d.getTime()))
+        return null;
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+};
+const calendarDaysBetween = (fromYYYYMMDD, toYYYYMMDD) => {
+    const f = fromYYYYMMDD.split("-").map(Number);
+    const t = toYYYYMMDD.split("-").map(Number);
+    const fromUtc = Date.UTC(f[0], f[1] - 1, f[2]);
+    const toUtc = Date.UTC(t[0], t[1] - 1, t[2]);
+    return Math.floor((toUtc - fromUtc) / 86400000);
+};
+const addMonthsClamped = (baseYYYYMMDD, monthsToAdd) => {
+    const [y, m, d] = baseYYYYMMDD.split("-").map(Number);
+    const targetTotalMonths = (m - 1) + monthsToAdd;
+    const targetYear = y + Math.floor(targetTotalMonths / 12);
+    const targetMonthIndex = ((targetTotalMonths % 12) + 12) % 12;
+    const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(d, lastDayOfTargetMonth);
+    return `${targetYear}-${String(targetMonthIndex + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+};
+const resolveApprovedDate = (loan, approvalEvents) => {
+    const approvals = (approvalEvents || []).filter((e) => String(e.event) === "APROVACAO");
+    if (approvals.length > 0) {
+        const latest = approvals[approvals.length - 1];
+        const dt = toISODateOnly(latest.createdAt);
+        if (dt)
+            return dt;
+    }
+    const disbursements = (approvalEvents || []).filter((e) => String(e.event) === "DESEMBOLSO");
+    if (disbursements.length > 0) {
+        const latest = disbursements[disbursements.length - 1];
+        const dt = toISODateOnly(latest.createdAt);
+        if (dt)
+            return dt;
+    }
+    return toISODateOnly((loan === null || loan === void 0 ? void 0 : loan.disbursementDate) || (loan === null || loan === void 0 ? void 0 : loan.dateCreated) || (loan === null || loan === void 0 ? void 0 : loan.createdAt));
+};
+const evaluateConcessionDateEligibility = (params) => {
+    const { loan, approvedDate, paymentCount, paidInstallmentCount, todayStr } = params;
+    const status = Number(loan === null || loan === void 0 ? void 0 : loan.status);
+    const renewalCount = Number((loan === null || loan === void 0 ? void 0 : loan.renewalCount) || 0);
+    const daysSinceApproval = approvedDate ? Math.max(0, calendarDaysBetween(approvedDate, todayStr)) : null;
+    const daysRemaining = daysSinceApproval !== null ? Math.max(0, MAX_CONCESSION_DATE_CHANGE_DAYS - daysSinceApproval) : 0;
+    if (status !== 1) {
+        return {
+            eligible: false,
+            reason: "Apenas créditos activos/desembolsados permitem alterar a data de concessão.",
+            approvedDate,
+            daysSinceApproval,
+            daysRemaining: 0,
+        };
+    }
+    if (paidInstallmentCount > 0 || paymentCount > 0) {
+        return {
+            eligible: false,
+            reason: "Não é possível alterar a data de concessão porque existem pagamentos associados a este crédito.",
+            approvedDate,
+            daysSinceApproval,
+            daysRemaining: 0,
+        };
+    }
+    if (renewalCount > 0) {
+        return {
+            eligible: false,
+            reason: "Não é possível alterar a data de concessão porque este crédito já foi renovado.",
+            approvedDate,
+            daysSinceApproval,
+            daysRemaining: 0,
+        };
+    }
+    if (daysSinceApproval === null) {
+        return {
+            eligible: false,
+            reason: "Não foi possível determinar a data de aprovação do crédito.",
+            approvedDate: null,
+            daysSinceApproval: null,
+            daysRemaining: 0,
+        };
+    }
+    if (daysSinceApproval > MAX_CONCESSION_DATE_CHANGE_DAYS) {
+        return {
+            eligible: false,
+            reason: `Prazo de ${MAX_CONCESSION_DATE_CHANGE_DAYS} dias após a aprovação expirado (${daysSinceApproval} dias decorridos desde ${approvedDate}).`,
+            approvedDate,
+            daysSinceApproval,
+            daysRemaining: 0,
+        };
+    }
+    return {
+        eligible: true,
+        reason: null,
+        approvedDate,
+        daysSinceApproval,
+        daysRemaining,
+    };
+};
 // Regra de capacidade de pagamento (1/3 do rendimento) — extraída para
 // src/utils/capacityRule.ts e partilhada com o motor de alçadas (SPRINT 5).
 /**
- * Verifica a checklist KYC do mutuário antes de criar/desembolsar crédito.
- * Regra: nenhum crédito avança sem os 3 documentos base (BI, NUIT,
- * Comprovativo de rendimentos).
+ * Verifica os dados KYC obrigatórios do mutuário antes de criar/conceder crédito.
+ * Regra: Número do BI, NUIT e Rendimentos mensais são obrigatórios;
+ * fotos ou ficheiros de documentos são opcionais.
  */
-const validateKycForLoan = (accountNumber, companyId) => __awaiter(void 0, void 0, void 0, function* () {
-    const documents = yield CustomerDocumentsModel_1.CustomerDocumentsModel.findAll({
-        where: {
-            accountNumber: Number(accountNumber),
-            companyId: Number(companyId),
-        },
-        raw: true,
-    });
-    return (0, kycDocuments_1.evaluateKyc)(documents);
+const validateKycForLoan = (accountNumber, companyId, customerData) => __awaiter(void 0, void 0, void 0, function* () {
+    const customer = customerData ||
+        (yield CustomerModel_1.CustomerModel.findOne({
+            where: {
+                accountNumber: Number(accountNumber),
+                companyId: Number(companyId),
+            },
+            attributes: [
+                "id",
+                "customerType",
+                "customerNationalId",
+                "companyRepresentativeIdNumber",
+                "customerNuit",
+                "customerMonthlySalary",
+            ],
+            raw: true,
+        }));
+    return (0, kycDocuments_1.evaluateKyc)([], customer);
 });
 /**
  * POST /api/loan/simulate — plano Price calculado no BACKEND.
@@ -191,13 +312,20 @@ const getLoanAmortization = (req, res) => __awaiter(void 0, void 0, void 0, func
             ['id', 'ASC'] // Ordena por ID como critério secundário
         ],
     });
-    const loan = yield LoanModel_1.LoanModel.findByPk(id, { attributes: ["companyId"] });
+    const loan = yield LoanModel_1.LoanModel.findByPk(id, {
+        attributes: ["companyId", "status", "moraFrozen", "moraFrozenMode", "moraFrozenAt"],
+    });
     if (!loan) {
         return res.status(404).json({ success: false, message: "Crédito não encontrado." });
     }
-    // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-    const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(Number(loan.getDataValue("companyId")));
-    const installments = (0, calculateLateAmount_1.installmentPanification)(loans, forfeit, undefined, { maxLateDays, capPercent });
+    const loanMoraFreeze = {
+        loanStatus: Number(loan.getDataValue("status")),
+        moraFrozen: Boolean(loan.getDataValue("moraFrozen")),
+        moraFrozenMode: loan.getDataValue("moraFrozenMode") || null,
+        moraFrozenAt: loan.getDataValue("moraFrozenAt") ? String(loan.getDataValue("moraFrozenAt")).slice(0, 10) : null,
+    };
+    // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+    const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(Number(loan.getDataValue("companyId")));
     const installmentIds = loans.map((item) => item.id);
     const paidLateInterest = installmentIds.length > 0
         ? yield TranzactionModel_1.TranzactionModel.findAll({
@@ -206,7 +334,7 @@ const getLoanAmortization = (req, res) => __awaiter(void 0, void 0, void 0, func
                 status: { [sequelize_1.Op.ne]: "REVERSED" },
             },
             attributes: ["id", "amortizationLoanId", "amount", "latePaymentInterest", "paymentDate"],
-            order: [["id", "ASC"]],
+            order: [["paymentDate", "ASC"], ["id", "ASC"]],
             raw: true,
         })
         : [];
@@ -214,6 +342,14 @@ const getLoanAmortization = (req, res) => __awaiter(void 0, void 0, void 0, func
     paidLateInterest.forEach((item) => {
         const key = Number(item.amortizationLoanId);
         (transactionsByInstallment[key] || (transactionsByInstallment[key] = [])).push(item);
+    });
+    const installments = (0, calculateLateAmount_1.installmentPanification)(loans, forfeit, undefined, {
+        maxLateDays,
+        capPercent,
+        graceDays,
+        businessDaysOnly,
+        paymentsByInstallment: transactionsByInstallment,
+        moraFreeze: loanMoraFreeze,
     });
     installments.forEach((item) => {
         const key = Number(item.id);
@@ -301,18 +437,25 @@ const createLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
     }
     const customer = yield CustomerModel_1.CustomerModel.findOne({
         where: { companyId, accountNumber },
-        attributes: ["id"],
+        attributes: [
+            "id",
+            "customerType",
+            "customerNationalId",
+            "companyRepresentativeIdNumber",
+            "customerNuit",
+            "customerMonthlySalary",
+        ],
     });
     if (!customer) {
         return res.status(404).json({ success: false, message: "Mutuário não encontrado." });
     }
-    // ── KYC BLOQUEANTE: sem os 3 documentos base, nenhum crédito é criado ──
-    const kyc = yield validateKycForLoan(accountNumber, companyId);
+    // ── KYC BLOQUEANTE: Número do BI, NUIT e Rendimentos mensais obrigatórios (fotos opcionais) ──
+    const kyc = yield validateKycForLoan(accountNumber, companyId, customer.toJSON ? customer.toJSON() : customer);
     if (!kyc.complete) {
         return res.status(400).json({
             success: false,
             error: "KYC_INCOMPLETE",
-            message: `Checklist KYC incompleta. Documentos em falta: ${kyc.missing.join(", ")}.`,
+            message: `Concessão bloqueada: dados obrigatórios em falta (${kyc.missing.join(", ")}).`,
             missing: kyc.missing,
         });
     }
@@ -666,10 +809,33 @@ const destroyLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* ()
             yield transaction.rollback();
             return res.status(404).json({ success: false, message: "Crédito não encontrado." });
         }
+        const installments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
+            where: { loanId: id },
+            attributes: ["id", "paidAmount", "status"],
+            transaction,
+            raw: true,
+        });
+        const installmentIds = installments.map((installment) => Number(installment.id));
+        const paidInstallmentCount = installments.filter((installment) => Number(installment.paidAmount) > 0 || [1, -1].includes(Number(installment.status))).length;
+        if (paidInstallmentCount > 0) {
+            yield transaction.rollback();
+            return res.status(409).json({
+                success: false,
+                message: `Não é possível eliminar este crédito porque existem ${paidInstallmentCount} prestação(ões) com pagamento registado.`,
+            });
+        }
         // Verificar se existem transações/pagamentos associados ao crédito.
         // Se existir qualquer pagamento, NÃO permitir a eliminação.
+        const paymentWhere = installmentIds.length > 0
+            ? {
+                [sequelize_1.Op.or]: [
+                    { loanId: id },
+                    { amortizationLoanId: { [sequelize_1.Op.in]: installmentIds } },
+                ],
+            }
+            : { loanId: id };
         const transactionCount = yield TranzactionModel_1.TranzactionModel.count({
-            where: { loanId: id },
+            where: paymentWhere,
             transaction,
         });
         if (transactionCount > 0) {
@@ -679,22 +845,50 @@ const destroyLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* ()
                 message: `Não é possível eliminar este crédito porque existem ${transactionCount} pagamento(s)/transacção(ões) associada(s). Remova primeiro os pagamentos antes de eliminar o crédito.`,
             });
         }
-        const installments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
-            where: { loanId: id },
-            attributes: ["id"],
-            transaction,
-        });
-        const installmentIds = installments.map((installment) => installment.id);
+        // ── ESTORNO ATÓMICO NA TESOURARIA (se crédito aprovado/desembolsado) ──
+        // Devolve o capital desembolsado e estorna a taxa administrativa nas suas
+        // contas de origem antes de eliminar o crédito.
+        let treasuryReversal = null;
+        if (Number(loan.status) === 1) {
+            const actor = yield (0, requestActor_1.actorFromRequest)(req);
+            const { reverseLoanDisbursementInTransaction } = yield Promise.resolve().then(() => __importStar(require("../services/treasuryService")));
+            treasuryReversal = yield reverseLoanDisbursementInTransaction({
+                companyId: Number(loan.companyId),
+                loanId: Number(loan.id),
+                accountNumber: loan.accountNumber,
+                customerId: loan.customerId ? Number(loan.customerId) : null,
+                userId: (actor === null || actor === void 0 ? void 0 : actor.id) ? Number(actor.id) : null,
+                reason: "Eliminação de crédito desembolsado",
+                transaction,
+            });
+        }
         if (installmentIds.length > 0) {
-            yield DebtModel_1.DebtModel.destroy({ where: { amortisationId: { [sequelize_1.Op.in]: installmentIds } }, transaction });
+            yield DebtModel_1.DebtModel.destroy({
+                where: {
+                    [sequelize_1.Op.or]: [
+                        { loanId: id },
+                        { amortisationId: { [sequelize_1.Op.in]: installmentIds } },
+                    ],
+                },
+                transaction,
+            });
             yield AmortizationLoanModel_1.AmorizationLoanModel.destroy({ where: { loanId: id }, transaction });
+        }
+        else {
+            yield DebtModel_1.DebtModel.destroy({ where: { loanId: id }, transaction });
         }
         yield GuarateeAssessmentModel_1.GuarateeAssessmentModel.destroy({ where: { loanId: id }, transaction });
         yield LoanModel_1.LoanModel.destroy({ where: { id }, transaction });
         yield transaction.commit();
+        const returnedSuffix = treasuryReversal && treasuryReversal.reversedCount > 0
+            ? ` Valores devolvidos às contas de origem (${treasuryReversal.items
+                .map((it) => `${it.accountLabel}: ${Number(it.amount).toFixed(2)} MZN`)
+                .join("; ")}).`
+            : "";
         return res.status(200).json({
             success: true,
-            message: "Crédito e todos os registos associados foram eliminados.",
+            message: `Crédito e todos os registos associados foram eliminados.${returnedSuffix}`,
+            treasuryReversal,
         });
     }
     catch (error) {
@@ -754,6 +948,20 @@ const invalidateDisbursedLoan = (req, res) => __awaiter(void 0, void 0, void 0, 
                 message: `Não é possível invalidar o desembolso porque existem ${paymentCount} pagamento(s) associado(s) a este crédito.`,
             });
         }
+        // ── ESTORNO ATÓMICO NA TESOURARIA ──
+        // Devolve o valor desembolsado (e estorna a taxa administrativa, se cobrada)
+        // exactamente nas suas contas de origem dentro da mesma transacção SQL.
+        const actor = yield (0, requestActor_1.actorFromRequest)(req);
+        const { reverseLoanDisbursementInTransaction } = yield Promise.resolve().then(() => __importStar(require("../services/treasuryService")));
+        const treasuryReversal = yield reverseLoanDisbursementInTransaction({
+            companyId: Number(loan.companyId),
+            loanId: Number(loan.id),
+            accountNumber: loan.accountNumber,
+            customerId: loan.customerId ? Number(loan.customerId) : null,
+            userId: (actor === null || actor === void 0 ? void 0 : actor.id) ? Number(actor.id) : null,
+            reason: "Invalidação de desembolso",
+            transaction,
+        });
         if (installmentIds.length > 0) {
             yield DebtModel_1.DebtModel.destroy({
                 where: {
@@ -777,12 +985,17 @@ const invalidateDisbursedLoan = (req, res) => __awaiter(void 0, void 0, void 0, 
             disbursementDate: null,
         }, { where: { id }, transaction });
         yield transaction.commit();
+        const returnedSummary = treasuryReversal.reversedCount > 0
+            ? ` Valores devolvidos às contas de origem (${treasuryReversal.items
+                .map((it) => `${it.accountLabel}: ${Number(it.amount).toFixed(2)} MZN`)
+                .join("; ")}).`
+            : "";
         // ── SPRINT 5: linha do tempo — quem invalidou o desembolso e quando ──
         try {
             yield (0, loanApprovalService_1.invalidateLoanDisbursement)({
                 loanId: Number(id),
-                actor: yield (0, requestActor_1.actorFromRequest)(req),
-                notes: "Desembolso invalidado — removido o plano de prestações",
+                actor,
+                notes: `Desembolso invalidado — removido o plano de prestações.${returnedSummary}`,
             });
         }
         catch (timelineError) {
@@ -790,8 +1003,9 @@ const invalidateDisbursedLoan = (req, res) => __awaiter(void 0, void 0, void 0, 
         }
         return res.status(200).json({
             success: true,
-            message: "Desembolso invalidado. O crédito voltou a Pendentes e o plano de prestações foi removido.",
+            message: `Desembolso invalidado. O crédito voltou a Pendentes e o plano de prestações foi removido.${returnedSummary}`,
             removedInstallments: installmentIds.length,
+            treasuryReversal,
         });
     }
     catch (error) {
@@ -877,7 +1091,10 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
                 status: { [sequelize_1.Op.ne]: "REVERSED" },
             },
             attributes: [
+                "id",
                 "loanId",
+                "amortizationLoanId",
+                "paymentDate",
                 "amount",
                 "interestRateAmount",
                 "latePaymentInterest",
@@ -887,8 +1104,13 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
             raw: true,
         }));
         const txByLoan = {};
+        const txByInstallment = {};
         transactions.forEach((t) => {
             (txByLoan[Number(t.loanId)] = txByLoan[Number(t.loanId)] || []).push(t);
+            if (t.amortizationLoanId) {
+                const aId = Number(t.amortizationLoanId);
+                (txByInstallment[aId] = txByInstallment[aId] || []).push(t);
+            }
         });
         // Prestações por crédito (para dívida restante, progresso e vencimentos).
         // Nota: remainingBalance na tabela é o saldo devedor ACUMULADO (principal),
@@ -896,23 +1118,66 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
         // do valor de cada prestação em aberto (status 0/-1), deduzindo o pago.
         const amortizations = (yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
             where: { loanId: { [sequelize_1.Op.in]: loanIds } },
-            attributes: ["loanId", "amortization", "rateAmount", "installment", "paidAmount", "status", "dueDate"],
+            attributes: ["id", "loanId", "amortization", "rateAmount", "installment", "paidAmount", "status", "dueDate"],
             raw: true,
         }));
         const amortByLoan = {};
         amortizations.forEach((a) => {
             (amortByLoan[Number(a.loanId)] = amortByLoan[Number(a.loanId)] || []).push(a);
         });
-        // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-        const { forfeit, maxLateDays, capPercent } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
-        const todayStr = new Date().toISOString().slice(0, 10);
+        const openOverviewAmortIds = amortizations
+            .filter((a) => Number(a.status) !== 1)
+            .map((a) => Number(a.id));
+        const overviewPaymentsMap = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(openOverviewAmortIds);
+        // Eventos de aprovação/desembolso (para regra dos 7 dias na alteração da data de concessão)
+        const approvalEventsRows = (yield LoanApprovalModel_1.LoanApprovalModel.findAll({
+            where: {
+                loanId: { [sequelize_1.Op.in]: loanIds },
+                event: { [sequelize_1.Op.in]: ["APROVACAO", "DESEMBOLSO"] },
+            },
+            attributes: ["id", "loanId", "event", "createdAt"],
+            order: [["id", "ASC"]],
+            raw: true,
+        }));
+        const approvalsByLoan = {};
+        approvalEventsRows.forEach((ev) => {
+            (approvalsByLoan[Number(ev.loanId)] = approvalsByLoan[Number(ev.loanId)] || []).push(ev);
+        });
+        // Contagem total de registos de pagamento por crédito (qualquer estado,
+        // garantindo a condição "sem nenhum registo de pagamento associado")
+        const allTxRows = (yield TranzactionModel_1.TranzactionModel.findAll({
+            where: { loanId: { [sequelize_1.Op.in]: loanIds } },
+            attributes: ["loanId"],
+            raw: true,
+        }));
+        const allTxCountByLoan = {};
+        allTxRows.forEach((t) => {
+            const lid = Number(t.loanId);
+            allTxCountByLoan[lid] = (allTxCountByLoan[lid] || 0) + 1;
+        });
+        // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+        const { forfeit, maxLateDays, capPercent, graceDays, businessDaysOnly } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
+        const todayStr = toISODateOnly(new Date()) || new Date().toISOString().slice(0, 10);
         const result = loans.map((loan) => {
             var _a, _b;
             const plain = loan.toJSON ? loan.toJSON() : loan;
             const customer = customerMap[String(loan.accountNumber)] || null;
             const txs = txByLoan[Number(loan.id)] || [];
             const amorts = amortByLoan[Number(loan.id)] || [];
-            const calculatedAmorts = (0, calculateLateAmount_1.installmentPanification)(amorts, forfeit, undefined, { maxLateDays, capPercent });
+            const loanMoraFreeze = {
+                loanStatus: Number(plain.status),
+                moraFrozen: Boolean(plain.moraFrozen),
+                moraFrozenMode: plain.moraFrozenMode || null,
+                moraFrozenAt: plain.moraFrozenAt ? String(plain.moraFrozenAt).slice(0, 10) : null,
+            };
+            const calculatedAmorts = (0, calculateLateAmount_1.installmentPanification)(amorts, forfeit, undefined, {
+                maxLateDays,
+                capPercent,
+                graceDays,
+                businessDaysOnly,
+                paymentsByInstallment: overviewPaymentsMap,
+                moraFreeze: loanMoraFreeze,
+            });
             const sum = (rows, field) => rows.reduce((acc, r) => acc + (Number(r[field]) || 0), 0);
             const totalPaid = Math.round(sum(txs, "amount") * 100) / 100;
             const totalInterestPaid = Math.round(sum(txs, "interestRateAmount") * 100) / 100;
@@ -955,6 +1220,10 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
                     paidInstallments += 1;
                     return;
                 }
+                if (status === 2 || Number(plain.status) === 4) {
+                    // Saneado / incobrável (write-off): não entra no saldo activo nem em atraso
+                    return;
+                }
                 // Em aberto (0) ou parcial (-1): o que falta pagar desta prestação
                 const remaining = Math.max(0, installmentValue - paidValue);
                 amountInDebt += remaining + (Number(a.latePaymentInterest) || 0);
@@ -970,6 +1239,16 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
             });
             amountInDebt = Math.round(amountInDebt * 100) / 100;
             overdueAmount = Math.round(overdueAmount * 100) / 100;
+            const paidOrPartialCount = amorts.filter((a) => Number(a.paidAmount) > 0 || [1, -1].includes(Number(a.status))).length;
+            const totalPaymentRecords = allTxCountByLoan[Number(loan.id)] || 0;
+            const approvedDate = resolveApprovedDate(Object.assign(Object.assign({}, plain), { disbursementDate }), approvalsByLoan[Number(loan.id)] || []);
+            const dateChangeEligibility = evaluateConcessionDateEligibility({
+                loan: plain,
+                approvedDate,
+                paymentCount: totalPaymentRecords,
+                paidInstallmentCount: paidOrPartialCount,
+                todayStr,
+            });
             return Object.assign(Object.assign({}, plain), { customerName: (customer === null || customer === void 0 ? void 0 : customer.customerName) || `Conta ${plain.accountNumber}`, customerPhone: (customer === null || customer === void 0 ? void 0 : customer.customerPhone) || "", customerMonthlySalary: (_a = customer === null || customer === void 0 ? void 0 : customer.customerMonthlySalary) !== null && _a !== void 0 ? _a : null, customerPassportPhoto: (customer === null || customer === void 0 ? void 0 : customer.passportPhotoUrl) || null, customerDocuments: docByAccount[String(plain.accountNumber)] || [], isSelfRegistered: (_b = customer === null || customer === void 0 ? void 0 : customer.isSelfRegistered) !== null && _b !== void 0 ? _b : 0, contractTotal,
                 totalPaid,
                 totalInterestPaid,
@@ -981,7 +1260,7 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
                 overdueAmount, hasOverdue: overdueCount > 0, nextDueDate,
                 firstDueDate,
                 finalDueDate,
-                disbursementDate });
+                disbursementDate, approvedDate: dateChangeEligibility.approvedDate, daysSinceApproval: dateChangeEligibility.daysSinceApproval, daysRemainingForDateChange: dateChangeEligibility.daysRemaining, canChangeConcessionDate: dateChangeEligibility.eligible, changeConcessionDateBlockedReason: dateChangeEligibility.reason });
         });
         return res.status(200).json({ success: true, result });
     }
@@ -991,60 +1270,198 @@ const findAllLoansOverview = (req, res) => __awaiter(void 0, void 0, void 0, fun
     }
 });
 exports.findAllLoansOverview = findAllLoansOverview;
-// Actualizar datas das prestações com base na nova data de desembolso
+// Actualizar data de concessão/desembolso, datas das prestações e re-emitir
+// os 4 documentos legais do pacote de concessão (contrato, garantias, plano inicial, termo).
+// Condições obrigatórias:
+//   1) Crédito activo/desembolsado (status = 1);
+//   2) Aprovado no máximo há 7 dias;
+//   3) Nenhum registo de pagamento associado (nem prestação paga/parcial, nem renovação).
 const updateLoanInstallmentDates = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    var _l, _m, _o;
+    const { id } = req.params;
+    const { disbursementDate, reason } = req.body || {};
+    const newDateStr = toISODateOnly(disbursementDate);
+    if (!newDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(newDateStr)) {
+        return res.status(400).json({
+            success: false,
+            message: "Data de concessão inválida. Use o formato YYYY-MM-DD.",
+        });
+    }
+    const actor = yield (0, requestActor_1.actorFromRequest)(req);
+    const transaction = yield db_1.db.transaction();
     try {
-        const { id } = req.params;
-        const { disbursementDate } = req.body;
-        if (!disbursementDate) {
-            return res.status(400).json({
-                success: false,
-                message: "Data de desembolso é obrigatória.",
-            });
-        }
-        // Buscar o loan para obter informações
-        const loan = yield LoanModel_1.LoanModel.findByPk(id);
+        const loan = yield LoanModel_1.LoanModel.findByPk(id, { transaction });
         if (!loan) {
+            yield transaction.rollback();
             return res.status(404).json({
                 success: false,
-                message: "Empréstimo não encontrado.",
+                message: "Crédito não encontrado.",
+            });
+        }
+        if ((actor === null || actor === void 0 ? void 0 : actor.companyId) && Number(actor.companyId) !== Number(loan.companyId)) {
+            yield transaction.rollback();
+            return res.status(403).json({
+                success: false,
+                message: "Não tem permissão para alterar créditos de outra empresa.",
             });
         }
         // Buscar todas as prestações — ordem cronológica (data de vencimento)
         const installments = yield AmortizationLoanModel_1.AmorizationLoanModel.findAll({
             where: { loanId: id },
             order: [["dueDate", "ASC"], ["id", "ASC"]],
+            transaction,
         });
         if (!installments || installments.length === 0) {
+            yield transaction.rollback();
             return res.status(404).json({
                 success: false,
-                message: "Nenhuma prestação encontrada para este empréstimo.",
+                message: "Nenhuma prestação encontrada para este crédito.",
             });
         }
-        // Calcular novas datas com base na data de desembolso
-        const baseDate = new Date(disbursementDate);
-        const updates = [];
-        for (let i = 0; i < installments.length; i++) {
-            const newDueDate = new Date(baseDate);
-            newDueDate.setMonth(newDueDate.getMonth() + (i + 1));
-            // Converter para string YYYY-MM-DD (formato esperado pelo model)
-            const dueDateStr = newDueDate.toISOString().split('T')[0];
-            const installment = installments[i];
-            updates.push(AmortizationLoanModel_1.AmorizationLoanModel.update({ dueDate: dueDateStr }, { where: { id: installment.id } }));
+        const installmentIds = installments.map((inst) => Number(inst.id));
+        const paidInstallmentCount = installments.filter((inst) => Number(inst.paidAmount) > 0 || [1, -1].includes(Number(inst.status))).length;
+        const paymentWhere = installmentIds.length > 0
+            ? {
+                [sequelize_1.Op.or]: [
+                    { loanId: id },
+                    { amortizationLoanId: { [sequelize_1.Op.in]: installmentIds } },
+                ],
+            }
+            : { loanId: id };
+        const paymentCount = yield TranzactionModel_1.TranzactionModel.count({
+            where: paymentWhere,
+            transaction,
+        });
+        const approvalEvents = (yield LoanApprovalModel_1.LoanApprovalModel.findAll({
+            where: {
+                loanId: id,
+                event: { [sequelize_1.Op.in]: ["APROVACAO", "DESEMBOLSO"] },
+            },
+            attributes: ["id", "event", "createdAt"],
+            order: [["id", "ASC"]],
+            transaction,
+            raw: true,
+        }));
+        const todayStr = toISODateOnly(new Date()) || new Date().toISOString().slice(0, 10);
+        const approvedDate = resolveApprovedDate(loan, approvalEvents);
+        const eligibility = evaluateConcessionDateEligibility({
+            loan,
+            approvedDate,
+            paymentCount,
+            paidInstallmentCount,
+            todayStr,
+        });
+        if (!eligibility.eligible) {
+            yield transaction.rollback();
+            return res.status(409).json({
+                success: false,
+                code: "CONCESSION_DATE_CHANGE_BLOCKED",
+                message: eligibility.reason || "Não é permitido alterar a data de concessão deste crédito.",
+                approvedDate: eligibility.approvedDate,
+                daysSinceApproval: eligibility.daysSinceApproval,
+            });
         }
-        yield Promise.all(updates);
-        // Persistir a data de desembolso que serviu de base ao novo plano
-        yield loan.update({ disbursementDate: String(disbursementDate).slice(0, 10) });
+        const previousDisbursementDate = toISODateOnly(loan.disbursementDate) ||
+            (((_l = installments[0]) === null || _l === void 0 ? void 0 : _l.dueDate) ? subtractMonths(String(installments[0].dueDate), 1) : null) ||
+            toISODateOnly(loan.dateCreated);
+        const oldDueDates = installments.map((inst) => String(inst.dueDate || "").slice(0, 10));
+        const newDueDates = [];
+        for (let i = 0; i < installments.length; i++) {
+            const dueDateStr = addMonthsClamped(newDateStr, i + 1);
+            newDueDates.push(dueDateStr);
+            const installment = installments[i];
+            yield AmortizationLoanModel_1.AmorizationLoanModel.update({
+                dueDate: dueDateStr,
+                mora_amount: 0,
+                mora_days: 0,
+            }, { where: { id: installment.id }, transaction });
+        }
+        yield loan.update({ disbursementDate: newDateStr }, { transaction });
+        yield transaction.commit();
+        // Re-emitir os 4 documentos legais (contrato, garantias, plano inicial, termo)
+        let concessionPackage = null;
+        try {
+            concessionPackage = yield (0, concessionPackageService_1.regenerateConcessionPackage)({
+                loanId: Number(loan.id),
+                companyId: Number(loan.companyId),
+                updatedBy: (_m = actor === null || actor === void 0 ? void 0 : actor.id) !== null && _m !== void 0 ? _m : null,
+                ip: req.ip || null,
+                previousDate: previousDisbursementDate,
+                newDate: newDateStr,
+                reason: reason ? String(reason).trim() : null,
+            });
+        }
+        catch (pkgError) {
+            console.error(`[Concessao] Falha ao actualizar documentos legais do crédito #${loan.id}:`, (pkgError === null || pkgError === void 0 ? void 0 : pkgError.message) || pkgError);
+            return res.status(500).json({
+                success: false,
+                message: "A data de concessão foi alterada, mas ocorreu um erro ao actualizar os documentos legais. Tente novamente.",
+            });
+        }
+        // Registo na linha do tempo de aprovação e audit_log (best-effort)
+        try {
+            const noteParts = [
+                `Data de concessão alterada de ${previousDisbursementDate || "—"} para ${newDateStr}.`,
+                "Documentos legais actualizados (contrato, garantias, plano inicial e termo).",
+            ];
+            if (reason && String(reason).trim()) {
+                noteParts.push(`Motivo: ${String(reason).trim()}`);
+            }
+            yield (0, loanApprovalService_1.recordConcessionDateChangeEvent)({
+                loanId: Number(loan.id),
+                actor,
+                notes: noteParts.join(" "),
+            });
+        }
+        catch (timelineError) {
+            console.error("[Alçadas] Falha ao registar alteração de data na linha do tempo:", (timelineError === null || timelineError === void 0 ? void 0 : timelineError.message) || timelineError);
+        }
+        try {
+            yield paymentsV2Models_1.AuditLogModel.create({
+                user_id: (_o = actor === null || actor === void 0 ? void 0 : actor.id) !== null && _o !== void 0 ? _o : null,
+                company_id: Number(loan.companyId),
+                ip: req.ip || null,
+                action: "LOAN_CONCESSION_DATE_UPDATED",
+                entity: "customer_loans",
+                entity_id: Number(loan.id),
+                before_data: {
+                    disbursementDate: previousDisbursementDate,
+                    dueDates: oldDueDates,
+                },
+                after_data: {
+                    disbursementDate: newDateStr,
+                    dueDates: newDueDates,
+                    package_hash: (concessionPackage === null || concessionPackage === void 0 ? void 0 : concessionPackage.package_hash) || null,
+                    reason: reason ? String(reason).trim() : null,
+                },
+            });
+        }
+        catch ( /* audit best-effort */_p) { /* audit best-effort */ }
         return res.status(200).json({
             success: true,
-            message: `Datas de ${installments.length} prestações actualizadas com sucesso.`,
+            message: `Data de concessão alterada para ${newDateStr.split("-").reverse().join("/")}. Prestações e documentos legais (contrato, garantias, plano inicial e termo) actualizados com sucesso.`,
+            disbursementDate: newDateStr,
+            firstDueDate: newDueDates[0] || null,
+            finalDueDate: newDueDates[newDueDates.length - 1] || null,
+            updatedInstallments: installments.length,
+            concessionPackage: concessionPackage
+                ? {
+                    id: concessionPackage.id,
+                    package_hash: concessionPackage.package_hash,
+                    docs: Object.keys(concessionPackage.docs || {}),
+                }
+                : null,
         });
     }
     catch (error) {
-        console.error("Erro ao actualizar datas:", error);
+        try {
+            yield transaction.rollback();
+        }
+        catch ( /* already committed or rolled back */_q) { /* already committed or rolled back */ }
+        console.error("Erro ao actualizar data de concessão:", error);
         return res.status(500).json({
             success: false,
-            message: error.message || "Erro ao actualizar datas das prestações.",
+            message: error.message || "Erro ao actualizar a data de concessão e os documentos legais.",
         });
     }
 });
@@ -1163,9 +1580,21 @@ const loanDetail = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
         let moraGerada = 0;
         let proximoVencimento = null;
         const penaltyParams = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyId);
+        const prestacaoIds = (prestacoes || []).map((p) => Number(p.id)).filter((n) => n > 0);
+        const detailPaymentsMap = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(prestacaoIds);
+        const detailMoraFreeze = {
+            loanStatus: Number(loan.status),
+            moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+            moraFrozenMode: loan.moraFrozenMode || null,
+            moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+        };
         const plan = (0, calculateLateAmount_1.installmentPanification)(prestacoes || [], penaltyParams.forfeit, undefined, {
             maxLateDays: penaltyParams.maxLateDays,
             capPercent: penaltyParams.capPercent,
+            graceDays: penaltyParams.graceDays,
+            businessDaysOnly: penaltyParams.businessDaysOnly,
+            paymentsByInstallment: detailPaymentsMap,
+            moraFreeze: detailMoraFreeze,
         });
         (plan || []).forEach((item) => {
             const falta = Math.max(0, toNumber(item.installment) - toNumber(item.paidAmount));
@@ -1174,6 +1603,9 @@ const loanDetail = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
             const vencida = vencimento instanceof Date && !Number.isNaN(vencimento.getTime()) && vencimento < hoje;
             if (status === 1) {
                 pagas += 1;
+                return;
+            }
+            if (status === 2 || Number(loan.status) === 4) {
                 return;
             }
             saldoDevedor += falta;
@@ -1211,6 +1643,18 @@ const loanDetail = (req, res) => __awaiter(void 0, void 0, void 0, function* () 
                     finalDueDate: loan.finalDueDate || null,
                     creditManager: loan.creditManager || null,
                     walletId: Number(loan.walletId) || null,
+                    moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+                    moraFrozenMode: loan.moraFrozenMode || null,
+                    moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+                    moraFrozenReason: loan.moraFrozenReason || null,
+                    moraFrozenNote: loan.moraFrozenNote || null,
+                    moraFrozenByName: loan.moraFrozenByName || null,
+                    writtenOffAt: loan.writtenOffAt || null,
+                    writtenOffAmount: loan.writtenOffAmount != null ? round2(toNumber(loan.writtenOffAmount)) : null,
+                    writtenOffMora: loan.writtenOffMora != null ? round2(toNumber(loan.writtenOffMora)) : null,
+                    writtenOffReason: loan.writtenOffReason || null,
+                    writtenOffNote: loan.writtenOffNote || null,
+                    writtenOffByName: loan.writtenOffByName || null,
                 },
                 cliente: cliente
                     ? {
@@ -1372,13 +1816,13 @@ const loanApprovalTimeline = (req, res) => __awaiter(void 0, void 0, void 0, fun
 exports.loanApprovalTimeline = loanApprovalTimeline;
 /** POST /api/loan/:id/submit — RASCUNHO → AGUARDANDO_APROVACAO. */
 const submitLoanForApproval = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _l, _m, _o, _p;
+    var _r, _s, _t, _u;
     try {
         const actor = yield (0, requestActor_1.actorFromRequest)(req);
         const result = yield (0, loanApprovalService_1.submitLoanForApproval)({
             loanId: Number(req.params.id),
             actor,
-            notes: (_p = (_m = (_l = req.body) === null || _l === void 0 ? void 0 : _l.notes) !== null && _m !== void 0 ? _m : (_o = req.body) === null || _o === void 0 ? void 0 : _o.parecer) !== null && _p !== void 0 ? _p : null,
+            notes: (_u = (_s = (_r = req.body) === null || _r === void 0 ? void 0 : _r.notes) !== null && _s !== void 0 ? _s : (_t = req.body) === null || _t === void 0 ? void 0 : _t.parecer) !== null && _u !== void 0 ? _u : null,
         });
         return res.status(200).json({
             success: true,
@@ -1397,13 +1841,13 @@ exports.submitLoanForApproval = submitLoanForApproval;
  * Comitê de Crédito (> 100.000): 2 aprovações de Admins diferentes.
  */
 const approveLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _q, _r, _s, _t;
+    var _v, _w, _x, _y;
     try {
         const actor = yield (0, requestActor_1.actorFromRequest)(req);
         const result = yield (0, loanApprovalService_1.approveLoan)({
             loanId: Number(req.params.id),
             actor,
-            notes: (_t = (_r = (_q = req.body) === null || _q === void 0 ? void 0 : _q.notes) !== null && _r !== void 0 ? _r : (_s = req.body) === null || _s === void 0 ? void 0 : _s.parecer) !== null && _t !== void 0 ? _t : null,
+            notes: (_y = (_w = (_v = req.body) === null || _v === void 0 ? void 0 : _v.notes) !== null && _w !== void 0 ? _w : (_x = req.body) === null || _x === void 0 ? void 0 : _x.parecer) !== null && _y !== void 0 ? _y : null,
         });
         return res.status(200).json({
             success: true,
@@ -1423,13 +1867,13 @@ const approveLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* ()
 exports.approveLoan = approveLoan;
 /** POST /api/loan/:id/reject — REPROVAR (com parecer). NÃO mexe no caixa. */
 const rejectLoan = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _u, _v, _w, _x, _y, _z;
+    var _z, _0, _1, _2, _3, _4;
     try {
         const actor = yield (0, requestActor_1.actorFromRequest)(req);
         const result = yield (0, loanApprovalService_1.rejectLoan)({
             loanId: Number(req.params.id),
             actor,
-            reason: (_z = (_x = (_v = (_u = req.body) === null || _u === void 0 ? void 0 : _u.reason) !== null && _v !== void 0 ? _v : (_w = req.body) === null || _w === void 0 ? void 0 : _w.notes) !== null && _x !== void 0 ? _x : (_y = req.body) === null || _y === void 0 ? void 0 : _y.parecer) !== null && _z !== void 0 ? _z : null,
+            reason: (_4 = (_2 = (_0 = (_z = req.body) === null || _z === void 0 ? void 0 : _z.reason) !== null && _0 !== void 0 ? _0 : (_1 = req.body) === null || _1 === void 0 ? void 0 : _1.notes) !== null && _2 !== void 0 ? _2 : (_3 = req.body) === null || _3 === void 0 ? void 0 : _3.parecer) !== null && _4 !== void 0 ? _4 : null,
         });
         return res.status(200).json({
             success: true,
@@ -1447,13 +1891,13 @@ exports.rejectLoan = rejectLoan;
  * Marca o crédito como pronto para desembolso. NÃO mexe no caixa.
  */
 const prepareLoanDisbursement = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _0, _1;
+    var _5, _6;
     try {
         const actor = yield (0, requestActor_1.actorFromRequest)(req);
         const result = yield (0, loanApprovalService_1.prepareLoanDisbursement)({
             loanId: Number(req.params.id),
             actor,
-            notes: (_1 = (_0 = req.body) === null || _0 === void 0 ? void 0 : _0.notes) !== null && _1 !== void 0 ? _1 : null,
+            notes: (_6 = (_5 = req.body) === null || _5 === void 0 ? void 0 : _5.notes) !== null && _6 !== void 0 ? _6 : null,
         });
         return res.status(200).json({
             success: true,

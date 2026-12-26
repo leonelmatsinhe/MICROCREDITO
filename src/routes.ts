@@ -570,7 +570,7 @@ routes.get("/api/loans/overview/:companyId", findAllLoansOverview);
 routes.put("/api/loan/:id/invalidate-disbursement", invalidateDisbursedLoan);
 // APROVAÇÃO / ACTUALIZAÇÃO DE CRÉDITO: SEM checkCashRegisterOpen (Gestor pode aprovar sem exigir caixa aberto)
 routes.put("/api/loan/:id", updateLoan);
-routes.put("/api/loan/:id/update-dates", updateLoanInstallmentDates);
+routes.put("/api/loan/:id/update-dates", isStaff, updateLoanInstallmentDates);
 routes.delete("/api/loan/:id", destroyLoan);
 // CRIAÇÃO DE PEDIDO DE CRÉDITO: SEM checkCashRegisterOpen
 routes.post("/api/loan", createLoan);

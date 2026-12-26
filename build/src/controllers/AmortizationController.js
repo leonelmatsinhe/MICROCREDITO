@@ -51,7 +51,6 @@ const SmsGatewayService_1 = require("../services/SmsGatewayService");
 const dateFormatMZ_1 = require("../utils/dateFormatMZ");
 const kycDocuments_1 = require("../utils/kycDocuments");
 const guaranteeCoverageService_1 = require("../services/guaranteeCoverageService");
-const CustomerDocumentsModel_1 = require("../database/models/CustomerDocumentsModel");
 const concessionPackageService_1 = require("../services/concessionPackageService");
 const adminFee_1 = require("../utils/adminFee");
 const getUpcomingAmortizations = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
@@ -197,22 +196,29 @@ const createAmortizationLoan = (req, res) => __awaiter(void 0, void 0, void 0, f
             });
         }
         // ── KYC BLOQUEANTE NO DESEMBOLSO ──
-        // Última linha de defesa: mesmo que o pedido tenha sido criado antes da
-        // regra, o dinheiro só sai sem os 3 documentos base (BI, NUIT,
-        // Comprovativo de rendimentos).
-        const kycDocuments = yield CustomerDocumentsModel_1.CustomerDocumentsModel.findAll({
+        // Última linha de defesa: o desembolso exige Número do BI, NUIT e
+        // Rendimentos mensais preenchidos no cadastro do mutuário. Fotos/ficheiros são opcionais.
+        const kycCustomer = yield CustomerModel_1.CustomerModel.findOne({
             where: {
                 accountNumber: Number(accountNumber),
                 companyId: Number(companyId),
             },
+            attributes: [
+                "id",
+                "customerType",
+                "customerNationalId",
+                "companyRepresentativeIdNumber",
+                "customerNuit",
+                "customerMonthlySalary",
+            ],
             raw: true,
         });
-        const kyc = (0, kycDocuments_1.evaluateKyc)(kycDocuments);
+        const kyc = (0, kycDocuments_1.evaluateKyc)([], kycCustomer);
         if (!kyc.complete) {
             return res.status(400).json({
                 success: false,
                 error: "KYC_INCOMPLETE",
-                message: `Desembolso bloqueado: checklist KYC incompleta. Documentos em falta: ${kyc.missing.join(", ")}.`,
+                message: `Desembolso bloqueado: dados obrigatórios em falta (${kyc.missing.join(", ")}).`,
                 missing: kyc.missing,
             });
         }
@@ -667,6 +673,11 @@ const getInstallmentsControl = (req, res) => __awaiter(void 0, void 0, void 0, f
                 realLateByAmortId[amortId] = Math.round(((realLateByAmortId[amortId] || 0) + value) * 100) / 100;
             });
         }
+        // 4.b Histórico de pagamentos confirmados para prestações em aberto (motor unificado por períodos)
+        const openAmortIds = amortizations
+            .filter((a) => Number(a.status) !== 1)
+            .map((a) => Number(a.id));
+        const openPaymentsByInstallment = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(openAmortIds);
         // 5. Panificação por crédito (mora diária e saldo são calculados por empréstimo)
         const amortByLoan = {};
         amortizations.forEach((a) => {
@@ -677,7 +688,18 @@ const getInstallmentsControl = (req, res) => __awaiter(void 0, void 0, void 0, f
         today.setHours(0, 0, 0, 0);
         const result = [];
         for (const loan of loans) {
-            const plan = (0, calculateLateAmount_1.installmentPanification)(amortByLoan[Number(loan.id)] || [], forfeit, undefined, { maxLateDays, capPercent });
+            const loanMoraFreeze = {
+                loanStatus: Number(loan.status),
+                moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+                moraFrozenMode: loan.moraFrozenMode || null,
+                moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+            };
+            const plan = (0, calculateLateAmount_1.installmentPanification)(amortByLoan[Number(loan.id)] || [], forfeit, undefined, {
+                maxLateDays,
+                capPercent,
+                paymentsByInstallment: openPaymentsByInstallment,
+                moraFreeze: loanMoraFreeze,
+            });
             // Mesma ordem de resolução usada historicamente no frontend: conta → id
             const customer = customerByAccount[String(loan.accountNumber)] ||
                 customerById[Number(loan.customerId)] ||

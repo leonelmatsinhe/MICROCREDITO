@@ -95,19 +95,36 @@ const getCustomerDashboard = (req, res) => __awaiter(void 0, void 0, void 0, fun
                 where: { companyId: companyIdNum, loanId: loanData.id },
                 order: [["dueDate", "ASC"], ["id", "ASC"]],
             });
-            // MESMA FONTE DE VERDADE do Admin/Gestor (/api/loan/amortization): enriquece
-            // cada prestação com paidAmount, remainingBalance, lateDays e latePaymentInterest
-            // (mora = prestação × (forfeit/100) × dias em atraso).
-            const installmentList = (0, calculateLateAmount_1.installmentPanification)(installments, forfeit, undefined, { maxLateDays, capPercent });
             const installmentIds = installments.map((item) => item.id);
             const paidTransactions = installmentIds.length > 0
                 ? yield TranzactionModel_1.TranzactionModel.findAll({
-                    where: { amortizationLoanId: { [sequelize_1.Op.in]: installmentIds } },
+                    where: {
+                        amortizationLoanId: { [sequelize_1.Op.in]: installmentIds },
+                        status: { [sequelize_1.Op.ne]: "REVERSED" },
+                    },
                     attributes: ["id", "amortizationLoanId", "amount", "latePaymentInterest", "paymentDate"],
-                    order: [["id", "ASC"]],
+                    order: [["paymentDate", "ASC"], ["id", "ASC"]],
                     raw: true,
                 })
                 : [];
+            const portalPaymentsByInstallment = {};
+            paidTransactions.forEach((tx) => {
+                const k = Number(tx.amortizationLoanId);
+                (portalPaymentsByInstallment[k] || (portalPaymentsByInstallment[k] = [])).push(tx);
+            });
+            const portalMoraFreeze = {
+                loanStatus: Number(loan.status),
+                moraFrozen: Boolean(Number(loan.moraFrozen) === 1 || loan.moraFrozen === true),
+                moraFrozenMode: loan.moraFrozenMode || null,
+                moraFrozenAt: loan.moraFrozenAt ? String(loan.moraFrozenAt).slice(0, 10) : null,
+            };
+            // MESMA FONTE DE VERDADE do Admin/Gestor (/api/loan/amortization): motor unificado por períodos
+            const installmentList = (0, calculateLateAmount_1.installmentPanification)(installments, forfeit, undefined, {
+                maxLateDays,
+                capPercent,
+                paymentsByInstallment: portalPaymentsByInstallment,
+                moraFreeze: portalMoraFreeze,
+            });
             const chargedLateByInstallment = {};
             paidTransactions.forEach((tx) => {
                 const item = installments.find((entry) => Number(entry.id) === Number(tx.amortizationLoanId));

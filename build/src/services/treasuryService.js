@@ -32,8 +32,9 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ACCOUNT_TYPES = exports.ACCOUNT_PURPOSES = exports.getWalletTotals = exports.transferBankToCash = exports.transferCashToBank = exports.transferBetweenAccounts = exports.recalculateRegisterTotals = exports.registerMovement = exports.getOrCreateSystemRegister = exports.todayKey = exports.debitAccountInTransaction = exports.creditAccountInTransaction = exports.isElectronic = void 0;
+exports.ACCOUNT_TYPES = exports.ACCOUNT_PURPOSES = exports.getWalletTotals = exports.transferBankToCash = exports.transferCashToBank = exports.transferBetweenAccounts = exports.recalculateRegisterTotals = exports.reverseLoanDisbursementInTransaction = exports.registerMovement = exports.getOrCreateSystemRegister = exports.todayKey = exports.debitAccountInTransaction = exports.creditAccountInTransaction = exports.isElectronic = void 0;
 const db_1 = require("../database/db");
+const sequelize_1 = require("sequelize");
 const AccountModel_1 = require("../database/models/AccountModel");
 Object.defineProperty(exports, "ACCOUNT_PURPOSES", { enumerable: true, get: function () { return AccountModel_1.ACCOUNT_PURPOSES; } });
 Object.defineProperty(exports, "ACCOUNT_TYPES", { enumerable: true, get: function () { return AccountModel_1.ACCOUNT_TYPES; } });
@@ -397,9 +398,170 @@ const mapToBankCategory = (category) => {
         case "TAXA_ADMIN": return "REEMBOLSO_BANCO";
         case "DEPOSITO_BANCO": return "DEPOSITO_CAIXA";
         case "LEVANTAMENTO_BANCO": return "LEVANTAMENTO_BANCO";
+        case "ESTORNO": return "ESTORNO";
         default: return "OUTROS";
     }
 };
+/**
+ * ESTORNO ATÓMICO DE DESEMBOLSO (Invalidação ou Eliminação de crédito aprovado/desembolsado).
+ *
+ * Localiza todos os movimentos originais do desembolso em `cash_movements`
+ * (`DESEMBOLSO` e `TAXA_ADMIN` sem prestação/transacção associada) que ainda não
+ * foram estornados e devolve/reverte os valores exactamente nas contas de origem:
+ *  - DESEMBOLSO (SAIDA original)  → ENTRADA (ESTORNO) devolvendo o capital à conta de origem / caixa;
+ *  - TAXA_ADMIN (ENTRADA original) → SAIDA (ESTORNO) revertendo a taxa na conta de destino original.
+ *
+ * Corre DENTRO da transacção SQL da invalidação/eliminação (100% atómico e idempotente).
+ */
+const reverseLoanDisbursementInTransaction = (params) => __awaiter(void 0, void 0, void 0, function* () {
+    const { companyId, loanId, accountNumber = null, customerId = null, userId = null, reason = "Invalidação de crédito desembolsado", transaction, } = params;
+    const originalMovements = (yield CashMovementModel_1.CashMovementModel.findAll({
+        where: {
+            companyId: Number(companyId),
+            loanId: Number(loanId),
+            category: { [sequelize_1.Op.in]: ["DESEMBOLSO", "TAXA_ADMIN"] },
+            amortizationLoanId: null,
+            tranzactionId: null,
+        },
+        order: [["id", "ASC"]],
+        transaction,
+    }));
+    if (originalMovements.length === 0) {
+        return { reversedCount: 0, principalReturned: 0, adminFeeReversed: 0, items: [] };
+    }
+    const existingReversals = (yield CashMovementModel_1.CashMovementModel.findAll({
+        where: {
+            companyId: Number(companyId),
+            loanId: Number(loanId),
+            category: "ESTORNO",
+            referenceType: "loan_disbursement_reversal",
+        },
+        attributes: ["referenceId"],
+        transaction,
+        raw: true,
+    }));
+    const alreadyReversedIds = new Set(existingReversals.map((r) => Number(r.referenceId)).filter((n) => Number.isFinite(n) && n > 0));
+    const pendingMovements = originalMovements.filter((m) => !alreadyReversedIds.has(Number(m.getDataValue("id"))));
+    if (pendingMovements.length === 0) {
+        return { reversedCount: 0, principalReturned: 0, adminFeeReversed: 0, items: [] };
+    }
+    // Resolver caixa do dia dentro da mesma transacção:
+    // 1) caixa aberto do operador; 2) qualquer caixa aberto da empresa hoje; 3) Caixa do Sistema.
+    let register = null;
+    if (userId) {
+        register = yield CashRegisterModel_1.CashRegisterModel.findOne({
+            where: { companyId: Number(companyId), userId: Number(userId), status: "ABERTO", opening_date: (0, exports.todayKey)() },
+            order: [["id", "DESC"]],
+            lock: (transaction === null || transaction === void 0 ? void 0 : transaction.LOCK) ? transaction.LOCK.UPDATE : undefined,
+            transaction,
+        });
+    }
+    if (!register) {
+        register = yield CashRegisterModel_1.CashRegisterModel.findOne({
+            where: { companyId: Number(companyId), status: "ABERTO", opening_date: (0, exports.todayKey)() },
+            order: [["id", "DESC"]],
+            lock: (transaction === null || transaction === void 0 ? void 0 : transaction.LOCK) ? transaction.LOCK.UPDATE : undefined,
+            transaction,
+        });
+    }
+    if (!register) {
+        register = yield (0, exports.getOrCreateSystemRegister)(Number(companyId), transaction);
+    }
+    const registerId = Number(register.getDataValue("id"));
+    let principalReturned = 0;
+    let adminFeeReversed = 0;
+    const items = [];
+    for (const orig of pendingMovements) {
+        const origId = Number(orig.getDataValue("id"));
+        const origType = String(orig.getDataValue("type") || "").toUpperCase();
+        const origCategory = String(orig.getDataValue("category") || "").toUpperCase();
+        const origMethod = String(orig.getDataValue("paymentMethod") || "CASH").toUpperCase();
+        const origBankAccountId = orig.getDataValue("bankAccountId")
+            ? Number(orig.getDataValue("bankAccountId"))
+            : null;
+        const origAmount = round2(Number(orig.getDataValue("amount")) || 0);
+        if (!(origAmount > 0))
+            continue;
+        // Movimento inverso exacto: SAIDA (desembolso) → ENTRADA; ENTRADA (taxa admin) → SAIDA
+        const reverseType = origType === "SAIDA" ? "ENTRADA" : "SAIDA";
+        const description = (origCategory === "DESEMBOLSO"
+            ? `Estorno de desembolso (devolução à origem) — crédito #${loanId} · conta ${accountNumber !== null && accountNumber !== void 0 ? accountNumber : loanId} (${reason})`
+            : `Estorno de taxa administrativa — crédito #${loanId} · conta ${accountNumber !== null && accountNumber !== void 0 ? accountNumber : loanId} (${reason})`).slice(0, 255);
+        yield CashMovementModel_1.CashMovementModel.create({
+            companyId: Number(companyId),
+            cashRegisterId: registerId,
+            bankAccountId: origBankAccountId,
+            type: reverseType,
+            paymentMethod: origMethod,
+            category: "ESTORNO",
+            amount: origAmount,
+            description,
+            loanId: Number(loanId),
+            amortizationLoanId: null,
+            tranzactionId: null,
+            customerId: customerId !== null && customerId !== void 0 ? customerId : (orig.getDataValue("customerId") ? Number(orig.getDataValue("customerId")) : null),
+            referenceType: "loan_disbursement_reversal",
+            referenceId: origId,
+            isAutomatic: true,
+            createdBy: userId,
+        }, { transaction });
+        let accountLabel = "Caixa (Numerário)";
+        let newBalance = null;
+        if ((0, exports.isElectronic)(origMethod) && origBankAccountId) {
+            const account = yield AccountModel_1.AccountModel.findOne({
+                where: { id: origBankAccountId, companyId: Number(companyId) },
+                transaction,
+                lock: (transaction === null || transaction === void 0 ? void 0 : transaction.LOCK) ? transaction.LOCK.UPDATE : undefined,
+            });
+            if (account) {
+                const current = Number(account.getDataValue("balance")) || 0;
+                const delta = reverseType === "ENTRADA" ? origAmount : -origAmount;
+                newBalance = round2(current + delta);
+                yield account.update({ balance: newBalance }, { transaction });
+                yield BankTransactionModel_1.BankTransactionModel.create({
+                    companyId: Number(companyId),
+                    accountId: origBankAccountId,
+                    cashRegisterId: registerId,
+                    type: reverseType,
+                    category: "ESTORNO",
+                    amount: origAmount,
+                    balanceAfter: newBalance,
+                    description,
+                    referenceType: "loan_disbursement_reversal",
+                    referenceId: origId,
+                    createdBy: userId,
+                }, { transaction });
+                const bankName = String(account.getDataValue("bank_name") || "Conta");
+                const accNum = String(account.getDataValue("accountNumber") || "").trim();
+                accountLabel = accNum ? `${bankName} (${accNum})` : bankName;
+            }
+        }
+        if (origCategory === "DESEMBOLSO") {
+            principalReturned = round2(principalReturned + origAmount);
+        }
+        else if (origCategory === "TAXA_ADMIN") {
+            adminFeeReversed = round2(adminFeeReversed + origAmount);
+        }
+        items.push({
+            originalMovementId: origId,
+            originalCategory: origCategory,
+            reverseType,
+            paymentMethod: origMethod,
+            bankAccountId: origBankAccountId,
+            accountLabel,
+            amount: origAmount,
+            newBalance,
+        });
+    }
+    yield (0, exports.recalculateRegisterTotals)(registerId, transaction);
+    return {
+        reversedCount: items.length,
+        principalReturned,
+        adminFeeReversed,
+        items,
+    };
+});
+exports.reverseLoanDisbursementInTransaction = reverseLoanDisbursementInTransaction;
 /**
  * Recalcula os 4 totais do caixa a partir dos movimentos persistidos
  * (total_in/out globais + total_cash_in/out + total_bank_in/out).

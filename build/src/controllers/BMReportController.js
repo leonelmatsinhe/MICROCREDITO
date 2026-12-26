@@ -133,9 +133,10 @@ const getBMReport = (req, res) => __awaiter(void 0, void 0, void 0, function* ()
                 order: [["dueDate", "ASC"], ["id", "ASC"]],
             });
             const amortList = amortizations.map((a) => a.toJSON());
-            // Motor V2 (company_penalty_rules) — invalidação/limitação propagada
-            const { forfeit: forfeitRep, maxLateDays: maxLateRep, capPercent: capRep } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
-            const calculatedAmortizations = (0, calculateLateAmount_1.installmentPanification)(amortList, forfeitRep, undefined, { maxLateDays: maxLateRep, capPercent: capRep });
+            // Motor V2 (company_penalty_rules) — invalidação/limitação + histórico de pagamentos
+            const { forfeit: forfeitRep, maxLateDays: maxLateRep, capPercent: capRep, graceDays: graceRep, businessDaysOnly: bizRep } = yield (0, lateInterestService_1.getLegacyPenaltyParams)(companyIdNum);
+            const bmPaymentsMap = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(amortList.map((a) => Number(a.id)));
+            const calculatedAmortizations = (0, calculateLateAmount_1.installmentPanification)(amortList, forfeitRep, undefined, { maxLateDays: maxLateRep, capPercent: capRep, graceDays: graceRep, businessDaysOnly: bizRep, paymentsByInstallment: bmPaymentsMap });
             // Buscar transações reais do crédito
             const transactions = yield TranzactionModel_1.TranzactionModel.findAll({
                 where: {
@@ -393,7 +394,12 @@ const getBMReportExcel = (req, res) => __awaiter(void 0, void 0, void 0, functio
                 order: [["dueDate", "ASC"], ["id", "ASC"]],
             });
             const amortList = amortizations.map((a) => a.toJSON());
-            const calculated = (0, calculateLateAmount_1.installmentPanification)(amortList, forfeitLd, undefined, { maxLateDays: maxLateLd, capPercent: capLd });
+            const ldPaymentsMap = yield (0, lateInterestService_1.loadInstallmentPaymentHistories)(amortList.map((a) => Number(a.id)));
+            const calculated = (0, calculateLateAmount_1.installmentPanification)(amortList, forfeitLd, undefined, {
+                maxLateDays: maxLateLd,
+                capPercent: capLd,
+                paymentsByInstallment: ldPaymentsMap,
+            });
             const transactions = yield TranzactionModel_1.TranzactionModel.findAll({ where: { companyId: companyIdNum, loanId: l.id } });
             const txList = transactions.map((t) => t.toJSON());
             const first = amortList[0];

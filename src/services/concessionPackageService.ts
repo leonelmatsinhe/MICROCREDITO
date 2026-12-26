@@ -152,6 +152,134 @@ export const generateConcessionPackage = async (params: {
   return { id: pacoteId, docs, package_hash: packageHash, storage_dir: path.relative(process.cwd(), dir) };
 };
 
+/**
+ * Re-emite o pacote completo de concessão (termo, garantias, contrato, plano)
+ * quando a data de concessão é corrigida dentro da janela legal permitida
+ * (≤ 7 dias após aprovação e sem pagamentos registados).
+ * Actualiza os 4 PDFs em disco, recalcula o package_hash e regista em audit_log.
+ */
+export const regenerateConcessionPackage = async (params: {
+  loanId: number;
+  companyId: number;
+  updatedBy?: number | null;
+  ip?: string | null;
+  previousDate?: string | null;
+  newDate?: string | null;
+  reason?: string | null;
+}): Promise<{ id: number; docs: any; package_hash: string; storage_dir: string; regenerated: boolean }> => {
+  const { loanId, companyId } = params;
+
+  const data = await loadLegalDocsData(loanId);
+  if (!data || !data.loan) throw new Error("Crédito não encontrado para actualizar o pacote de concessão.");
+
+  const loanStatus = Number(data.loan.getDataValue("status"));
+  if (loanStatus !== 1 && loanStatus !== 3) {
+    throw new Error("Só créditos desembolsados (status 1/3) têm pacote de concessão.");
+  }
+
+  const existing: any = await findConcessionPackage(loanId);
+  const oldHash = existing?.package_hash || null;
+
+  const dir = pacoteDir(companyId, loanId);
+  await fs.promises.mkdir(dir, { recursive: true });
+
+  // Garante QR do pacote
+  try {
+    const qp = qrPathFor(companyId, loanId);
+    await fs.promises.mkdir(path.dirname(qp), { recursive: true });
+    await QRCode.toFile(
+      qp,
+      validationUrl({ numero: `PLANO-${loanId}`, hash: "CONCESSAO" }),
+      { width: 300, margin: 1 }
+    );
+  } catch (e: any) {
+    console.error("[Concessao] QR do pacote falhou na re-emissão (segue sem QR):", e?.message);
+  }
+
+  const emitidoEm = new Date();
+  const docs: Record<string, { file: string; bytes: number; hash: string; layoutVersion: number }> = {};
+  const buffers: Buffer[] = [];
+
+  for (const docDef of DOCS_DO_PACOTE) {
+    const pdf: Buffer = await renderLegalDoc(docDef.key, data, { emitidoEm });
+    const fileName = `${docDef.file}-conta-${data.loan.getDataValue("accountNumber")}-${loanId}.pdf`;
+    await fs.promises.writeFile(path.join(dir, fileName), pdf);
+    buffers.push(pdf);
+    docs[docDef.key] = {
+      file: fileName,
+      bytes: pdf.length,
+      hash: crypto.createHash("sha256").update(pdf).digest("hex"),
+      layoutVersion: CONCESSION_LAYOUT_VERSION,
+    };
+  }
+
+  const packageHash = hashOf([Buffer.from(String(loanId)), ...buffers]);
+  const storageDirRel = path.relative(process.cwd(), dir);
+  let pacoteId: number;
+
+  if (existing) {
+    pacoteId = Number(existing.id);
+    await db.query(
+      `UPDATE concession_packages
+         SET package_hash = ?, storage_dir = ?, docs = ?, status = 'EMITIDO'
+       WHERE id = ?`,
+      {
+        replacements: [packageHash, storageDirRel, JSON.stringify(docs), pacoteId],
+      }
+    );
+  } else {
+    const [result]: any = await db.query(
+      `INSERT INTO concession_packages
+         (companyId, loanId, accountNumber, customerId, status, package_hash, storage_dir, docs, created_by)
+       VALUES (?, ?, ?, ?, 'EMITIDO', ?, ?, ?, ?)`,
+      {
+        replacements: [
+          companyId,
+          loanId,
+          String(data.loan.getDataValue("accountNumber") || ""),
+          data.loan.getDataValue("customerId") || null,
+          packageHash,
+          storageDirRel,
+          JSON.stringify(docs),
+          params.updatedBy ?? null,
+        ],
+      }
+    );
+    pacoteId = Number(result?.insertId || result || 0);
+  }
+
+  try {
+    await AuditLogModel.create({
+      user_id: params.updatedBy ?? null,
+      company_id: companyId,
+      ip: params.ip || null,
+      action: "CONCESSION_REEMIT",
+      entity: "concession_packages",
+      entity_id: pacoteId,
+      before_data: {
+        loanId,
+        disbursementDate: params.previousDate || null,
+        package_hash: oldHash,
+      },
+      after_data: {
+        loanId,
+        disbursementDate: params.newDate || null,
+        package_hash: packageHash,
+        docs: Object.keys(docs),
+        reason: params.reason || null,
+      },
+    } as any);
+  } catch { /* audit best-effort */ }
+
+  return {
+    id: pacoteId,
+    docs,
+    package_hash: packageHash,
+    storage_dir: storageDirRel,
+    regenerated: Boolean(existing),
+  };
+};
+
 /** Metadados do pacote (ou null se ainda não emitido). */
 export const findConcessionPackage = async (loanId: number): Promise<any | null> => {
   const [rows]: any = await db.query(

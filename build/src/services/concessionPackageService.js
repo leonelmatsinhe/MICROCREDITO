@@ -12,7 +12,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.generateMissingPackages = exports.buildConcessionZip = exports.readConcessionDoc = exports.findConcessionPackage = exports.generateConcessionPackage = exports.PackageAlreadyIssuedError = exports.DOCS_DO_PACOTE = exports.CONCESSION_LAYOUT_VERSION = void 0;
+exports.generateMissingPackages = exports.buildConcessionZip = exports.readConcessionDoc = exports.findConcessionPackage = exports.regenerateConcessionPackage = exports.generateConcessionPackage = exports.PackageAlreadyIssuedError = exports.DOCS_DO_PACOTE = exports.CONCESSION_LAYOUT_VERSION = void 0;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const crypto_1 = __importDefault(require("crypto"));
@@ -138,6 +138,110 @@ const generateConcessionPackage = (params) => __awaiter(void 0, void 0, void 0, 
     return { id: pacoteId, docs, package_hash: packageHash, storage_dir: path_1.default.relative(process.cwd(), dir) };
 });
 exports.generateConcessionPackage = generateConcessionPackage;
+/**
+ * Re-emite o pacote completo de concessão (termo, garantias, contrato, plano)
+ * quando a data de concessão é corrigida dentro da janela legal permitida
+ * (≤ 7 dias após aprovação e sem pagamentos registados).
+ * Actualiza os 4 PDFs em disco, recalcula o package_hash e regista em audit_log.
+ */
+const regenerateConcessionPackage = (params) => __awaiter(void 0, void 0, void 0, function* () {
+    var _d, _e;
+    const { loanId, companyId } = params;
+    const data = yield (0, legalDocsService_1.loadLegalDocsData)(loanId);
+    if (!data || !data.loan)
+        throw new Error("Crédito não encontrado para actualizar o pacote de concessão.");
+    const loanStatus = Number(data.loan.getDataValue("status"));
+    if (loanStatus !== 1 && loanStatus !== 3) {
+        throw new Error("Só créditos desembolsados (status 1/3) têm pacote de concessão.");
+    }
+    const existing = yield (0, exports.findConcessionPackage)(loanId);
+    const oldHash = (existing === null || existing === void 0 ? void 0 : existing.package_hash) || null;
+    const dir = pacoteDir(companyId, loanId);
+    yield fs_1.default.promises.mkdir(dir, { recursive: true });
+    // Garante QR do pacote
+    try {
+        const qp = qrPathFor(companyId, loanId);
+        yield fs_1.default.promises.mkdir(path_1.default.dirname(qp), { recursive: true });
+        yield qrcode_1.default.toFile(qp, (0, reciboService_1.validationUrl)({ numero: `PLANO-${loanId}`, hash: "CONCESSAO" }), { width: 300, margin: 1 });
+    }
+    catch (e) {
+        console.error("[Concessao] QR do pacote falhou na re-emissão (segue sem QR):", e === null || e === void 0 ? void 0 : e.message);
+    }
+    const emitidoEm = new Date();
+    const docs = {};
+    const buffers = [];
+    for (const docDef of exports.DOCS_DO_PACOTE) {
+        const pdf = yield (0, legalDocsService_1.renderLegalDoc)(docDef.key, data, { emitidoEm });
+        const fileName = `${docDef.file}-conta-${data.loan.getDataValue("accountNumber")}-${loanId}.pdf`;
+        yield fs_1.default.promises.writeFile(path_1.default.join(dir, fileName), pdf);
+        buffers.push(pdf);
+        docs[docDef.key] = {
+            file: fileName,
+            bytes: pdf.length,
+            hash: crypto_1.default.createHash("sha256").update(pdf).digest("hex"),
+            layoutVersion: exports.CONCESSION_LAYOUT_VERSION,
+        };
+    }
+    const packageHash = hashOf([Buffer.from(String(loanId)), ...buffers]);
+    const storageDirRel = path_1.default.relative(process.cwd(), dir);
+    let pacoteId;
+    if (existing) {
+        pacoteId = Number(existing.id);
+        yield db_1.db.query(`UPDATE concession_packages
+         SET package_hash = ?, storage_dir = ?, docs = ?, status = 'EMITIDO'
+       WHERE id = ?`, {
+            replacements: [packageHash, storageDirRel, JSON.stringify(docs), pacoteId],
+        });
+    }
+    else {
+        const [result] = yield db_1.db.query(`INSERT INTO concession_packages
+         (companyId, loanId, accountNumber, customerId, status, package_hash, storage_dir, docs, created_by)
+       VALUES (?, ?, ?, ?, 'EMITIDO', ?, ?, ?, ?)`, {
+            replacements: [
+                companyId,
+                loanId,
+                String(data.loan.getDataValue("accountNumber") || ""),
+                data.loan.getDataValue("customerId") || null,
+                packageHash,
+                storageDirRel,
+                JSON.stringify(docs),
+                (_d = params.updatedBy) !== null && _d !== void 0 ? _d : null,
+            ],
+        });
+        pacoteId = Number((result === null || result === void 0 ? void 0 : result.insertId) || result || 0);
+    }
+    try {
+        yield paymentsV2Models_1.AuditLogModel.create({
+            user_id: (_e = params.updatedBy) !== null && _e !== void 0 ? _e : null,
+            company_id: companyId,
+            ip: params.ip || null,
+            action: "CONCESSION_REEMIT",
+            entity: "concession_packages",
+            entity_id: pacoteId,
+            before_data: {
+                loanId,
+                disbursementDate: params.previousDate || null,
+                package_hash: oldHash,
+            },
+            after_data: {
+                loanId,
+                disbursementDate: params.newDate || null,
+                package_hash: packageHash,
+                docs: Object.keys(docs),
+                reason: params.reason || null,
+            },
+        });
+    }
+    catch ( /* audit best-effort */_f) { /* audit best-effort */ }
+    return {
+        id: pacoteId,
+        docs,
+        package_hash: packageHash,
+        storage_dir: storageDirRel,
+        regenerated: Boolean(existing),
+    };
+});
+exports.regenerateConcessionPackage = regenerateConcessionPackage;
 /** Metadados do pacote (ou null se ainda não emitido). */
 const findConcessionPackage = (loanId) => __awaiter(void 0, void 0, void 0, function* () {
     const [rows] = yield db_1.db.query("SELECT * FROM concession_packages WHERE loanId = ? LIMIT 1", { replacements: [loanId] });

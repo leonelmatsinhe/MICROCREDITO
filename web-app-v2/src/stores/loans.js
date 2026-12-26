@@ -230,10 +230,11 @@ export const useLoansStore = defineStore('loans', {
     },
 
     // Actualizar datas das prestações com base na nova data de desembolso
-    async updateInstallmentDates(loanId, newDisbursementDate) {
+    async updateInstallmentDates(loanId, newDisbursementDate, reason = null) {
       try {
         const { data } = await api.put(`/api/loan/${loanId}/update-dates`, {
-          disbursementDate: newDisbursementDate
+          disbursementDate: newDisbursementDate,
+          ...(reason ? { reason } : {})
         })
         return data
       } catch (error) {
