@@ -56,7 +56,7 @@ const select = async (sql: string, replacements: any[] = []): Promise<any[]> =>
 
 type Allocation = { capital: number; interest: number; late: number; penalty: number };
 type InstallmentState = { installment: any; paid: Allocation; fallbackPaid?: number };
-type LoanState = { loan: any; installments: InstallmentState[]; capital: number; interest: number; lateDays: number; sector: string; sex: string };
+type LoanState = { loan: any; installments: InstallmentState[]; capital: number; interest: number; lateDays: number; sector: string; sex: string; writeOffDate: string; isWrittenOffAsOfEnd: boolean; isWrittenOffInPeriod: boolean };
 
 const emptyRisk = () => ({ I: { capital: 0, interest: 0 }, II: { capital: 0, interest: 0 }, III: { capital: 0, interest: 0 }, IV: { capital: 0, interest: 0 } });
 
@@ -67,21 +67,21 @@ const emptyRisk = () => ({ I: { capital: 0, interest: 0 }, II: { capital: 0, int
 export class ReporteBMMapperService {
   static async getTenantMetadata(companyId: number, operator = ""): Promise<any> {
     const [company] = await select(
-      "SELECT c.id,c.companyName,c.companyAddress,c.companyPhone,c.companyEmail,c.companyNuit,c.createdAt,c.provinceId,p.name AS province_name,(SELECT COUNT(*) FROM users u WHERE u.companyId=c.id AND u.userRole IN (1,2,3) AND u.status=1 AND u.is_active=1) AS workers FROM companies c LEFT JOIN provinces p ON p.id=c.provinceId WHERE c.id=?",
+      "SELECT c.id,c.companyName,c.companyAddress,c.companyPhone,c.companyEmail,c.companyNuit,c.activityStartDate,c.createdAt,c.provinceId,p.name AS province_name,(SELECT COUNT(*) FROM users u WHERE u.companyId=c.id AND u.userRole IN (1,2,3) AND u.status=1 AND u.is_active=1) AS workers FROM companies c LEFT JOIN provinces p ON p.id=c.provinceId WHERE c.id=?",
       [companyId]
     );
     if (!company) throw new Error("Empresa do utilizador não encontrada.");
     return {
       id: Number(company.id), name: company.companyName || "", address: company.companyAddress || "",
       province: company.province_name || "", phone: company.companyPhone || "", email: company.companyEmail || "",
-      nuit: company.companyNuit || "", workers: number(company.workers), startDate: company.createdAt || "", operator,
+      nuit: company.companyNuit || "", workers: number(company.workers), startDate: company.activityStartDate || company.createdAt || "", operator,
     };
   }
 
   private static async loadCore(companyId: number, start: string, end: string): Promise<any> {
     const tenant = await this.getTenantMetadata(companyId);
     const loans = await select(
-      "SELECT l.id,l.companyId,l.customerId,l.accountNumber,l.amount,l.interestRate,l.numberOfInstallments,l.dateCreated,l.disbursementDate,l.status,l.loanDescription,l.borrowerInfo,l.walletId,c.customerName,c.sex,c.customerProfession,c.companyMainActivity,(SELECT MIN(a.dueDate) FROM amortization_loans a WHERE a.companyId=l.companyId AND a.loanId=l.id) AS first_due_date FROM customer_loans l LEFT JOIN customers c ON c.id=l.customerId AND c.companyId=l.companyId WHERE l.companyId=? AND l.status IN (1,3) AND COALESCE(l.disbursementDate,DATE_SUB((SELECT MIN(a.dueDate) FROM amortization_loans a WHERE a.companyId=l.companyId AND a.loanId=l.id), INTERVAL 1 MONTH),'1900-01-01')<=? ORDER BY l.id",
+      "SELECT l.id,l.companyId,l.customerId,l.accountNumber,l.amount,l.interestRate,l.numberOfInstallments,l.dateCreated,l.disbursementDate,l.status,l.loanDescription,l.borrowerInfo,l.walletId,l.moraFrozenAt,l.writtenOffAt,l.writtenOffAmount,l.writtenOffMora,c.customerName,c.sex,c.customerProfession,c.companyMainActivity,(SELECT MIN(a.dueDate) FROM amortization_loans a WHERE a.companyId=l.companyId AND a.loanId=l.id) AS first_due_date FROM customer_loans l LEFT JOIN customers c ON c.id=l.customerId AND c.companyId=l.companyId WHERE l.companyId=? AND l.status IN (1,3,4) AND COALESCE(l.disbursementDate,DATE_SUB((SELECT MIN(a.dueDate) FROM amortization_loans a WHERE a.companyId=l.companyId AND a.loanId=l.id), INTERVAL 1 MONTH),'1900-01-01')<=? ORDER BY l.id",
       [companyId, end]
     );
     const loanIds = loans.map((row: any) => Number(row.id));
@@ -189,7 +189,25 @@ export class ReporteBMMapperService {
         if (remainingCapital + remainingInterest > 0.009) lateDays = Math.max(lateDays, lateDaysById.get(Number(row.id)) || 0);
       }
       const purpose = loan.loanDescription || loan.customerProfession || loan.companyMainActivity || "";
-      return { loan, installments: parts, capital: round2(capital), interest: round2(interest), lateDays, sector: resolveBmSector(purpose), sex: normalizeBmSex(loan.sex) };
+      const isWrittenOff = Number(loan.status) === 4;
+      const writeOffDate = isWrittenOff ? dateKey(loan.moraFrozenAt || loan.writtenOffAt || loan.dateCreated) : "";
+      const isWrittenOffAsOfEnd = isWrittenOff && !!writeOffDate && writeOffDate <= end;
+      const isWrittenOffInPeriod = isWrittenOff && !!writeOffDate && writeOffDate >= start && writeOffDate <= end;
+      if (isWrittenOff && !parts.length && number(loan.writtenOffAmount) > 0) {
+        capital = number(loan.writtenOffAmount);
+      }
+      return {
+        loan,
+        installments: parts,
+        capital: round2(capital),
+        interest: round2(interest),
+        lateDays,
+        sector: resolveBmSector(purpose),
+        sex: normalizeBmSex(loan.sex),
+        writeOffDate,
+        isWrittenOffAsOfEnd,
+        isWrittenOffInPeriod,
+      };
     });
     const periodStates = states.filter((state) => {
       const raw = state.loan.disbursementDate || (state.loan.first_due_date ? dateKey(state.loan.first_due_date) : state.loan.dateCreated);
@@ -210,8 +228,15 @@ export class ReporteBMMapperService {
     const sectors: Record<string, number> = Object.fromEntries(MICRO_SECTORS.map((sector) => [sector, 0]));
     const activeClientSex = new Map<number, string>();
     const riskClasses = emptyRisk();
-    const active = core.loans.filter((state: LoanState) => state.capital + state.interest > 0.009);
+    const active = core.loans.filter((state: LoanState) => !state.isWrittenOffAsOfEnd && state.capital + state.interest > 0.009);
     let activeCapital = 0, activeInterest = 0, riskCapital = 0, riskInterest = 0;
+    let writtenOffCapital = 0, writtenOffInterest = 0;
+    for (const state of core.loans) {
+      if (state.isWrittenOffInPeriod) {
+        writtenOffCapital += state.capital;
+        writtenOffInterest += state.interest;
+      }
+    }
     for (const state of active) {
       activeCapital += state.capital; activeInterest += state.interest;
       if (state.loan.customerId) activeClientSex.set(Number(state.loan.customerId), state.sex);
@@ -259,6 +284,7 @@ export class ReporteBMMapperService {
     }
     let repaidCount = 0;
     for (const state of core.loans) {
+      if (state.isWrittenOffAsOfEnd) continue;
       const hadOutstandingAtStart = state.installments.some((part: InstallmentState) => {
         const prior = paidBeforeStart.get(Number(part.installment.id)) || { capital: 0, interest: 0, late: 0, penalty: 0 };
         return number(part.installment.amortization) + number(part.installment.rateAmount) > prior.capital + prior.interest + 0.009;
@@ -270,14 +296,13 @@ export class ReporteBMMapperService {
     const terms = active.map((state: LoanState) => number(state.loan.numberOfInstallments)).filter(Boolean);
     const sectorsTotal = Object.values(sectors).reduce((sum: number, value: number) => sum + value, 0);
     const dataWarnings = [
-      "Abates, captações (empréstimos/donativos/aumento de capital) e capital social não têm eventos/tabelas no core; as linhas correspondentes no Excel ficam a zero, não significando ausência financeira.",
+      "Captações (empréstimos/donativos/aumento de capital) não têm eventos/tabelas classificados no core; as linhas 2.3 e 2.4 no Excel ficam a zero, não significando ausência financeira.",
       "Carteiras de financiamento são analíticas e não foram usadas como entrada real de fundos.",
-      "Outros Activos não têm ledger core classificável e ficam a zero.",
       ...(active.some((state: LoanState) => state.sector === "Outros") ? ["Há actividade/finalidade não classificada automaticamente num sector BM; rever a categoria Outros."] : []),
     ];
     return {
       tenant: core.tenant, period: { start: core.start, end: core.end, months: this.monthKeys(core.start, core.end) },
-      volume: { granted: { capital: round2(grantedCapital), interest: round2(grantedInterest) }, repaid: { capital: round2(paid.capital), interest: round2(paid.interest) }, writtenOff: { capital: 0, interest: 0 }, active: { capital: round2(activeCapital), interest: round2(activeInterest) }, risk: { capital: round2(riskCapital), interest: round2(riskInterest) } },
+      volume: { granted: { capital: round2(grantedCapital), interest: round2(grantedInterest) }, repaid: { capital: round2(paid.capital), interest: round2(paid.interest) }, writtenOff: { capital: round2(writtenOffCapital), interest: round2(writtenOffInterest) }, active: { capital: round2(activeCapital), interest: round2(activeInterest) }, risk: { capital: round2(riskCapital), interest: round2(riskInterest) } },
       loanCounts: { granted: core.periodLoans.length, repaid: repaidCount }, sectors,
       clients: { men: [...activeClientSex.values()].filter((sex) => sex === "Homem").length, women: [...activeClientSex.values()].filter((sex) => sex === "Mulher").length, other: [...activeClientSex.values()].filter((sex) => sex === "Outro").length, total: activeClientSex.size },
       riskClasses: riskClasses, rates: { min: rates.length ? round2(Math.min(...rates)) : 0, max: rates.length ? round2(Math.max(...rates)) : 0, termMin: terms.length ? Math.min(...terms) : 0, termMax: terms.length ? Math.max(...terms) : 0 },
@@ -344,45 +369,53 @@ export class ReporteBMMapperService {
     const months = this.monthKeys(start, end);
     const monthEnds = months.map((month) => { const [year, mon] = month.split("-").map(Number); return new Date(Date.UTC(year, mon, 0)).toISOString().slice(0, 10); });
     const accounts = await select("SELECT id,type,initial_balance FROM accounts WHERE companyId=? AND is_active=1", [companyId]);
-    const txRows = await select("SELECT accountId,balanceAfter,createdAt FROM bank_transactions WHERE companyId=? AND createdAt<=? ORDER BY createdAt,id", [companyId, `${end} 23:59:59`]);
+    const txRows = await select("SELECT accountId,balanceAfter,DATE_FORMAT(createdAt,'%Y-%m-%d') AS tx_date FROM bank_transactions WHERE companyId=? AND createdAt<=? ORDER BY createdAt,id", [companyId, `${end} 23:59:59`]);
     const bankByAccount = new Map<number, any[]>();
     for (const tx of txRows) { const list = bankByAccount.get(Number(tx.accountId)) || []; list.push(tx); bankByAccount.set(Number(tx.accountId), list); }
-    const registers = await select("SELECT id,userId,opening_date,opening_balance,counted_open,status,closing_balance_calculated,closing_time FROM cash_registers WHERE companyId=? AND opening_date<=? ORDER BY opening_date,id", [companyId, end]);
-    const movements = registers.length ? await select(`SELECT cashRegisterId,type,paymentMethod,amount,createdAt FROM cash_movements WHERE companyId=? AND cashRegisterId IN (${registers.map(() => "?").join(",")}) AND createdAt<=?`, [companyId, ...registers.map((r: any) => Number(r.id)), `${end} 23:59:59`]) : [];
+    const registers = await select("SELECT id,userId,opening_date,opening_balance,counted_open,status,closing_balance_calculated,DATE_FORMAT(closing_time,'%Y-%m-%d') AS closing_date FROM cash_registers WHERE companyId=? AND opening_date<=? ORDER BY opening_date,id", [companyId, end]);
+    const movements = registers.length ? await select(`SELECT cashRegisterId,type,paymentMethod,amount,DATE_FORMAT(createdAt,'%Y-%m-%d') AS mov_date FROM cash_movements WHERE companyId=? AND cashRegisterId IN (${registers.map(() => "?").join(",")}) AND createdAt<=?`, [companyId, ...registers.map((r: any) => Number(r.id)), `${end} 23:59:59`]) : [];
     const movementsByRegister = new Map<number, any[]>();
     for (const movement of movements) { const list = movementsByRegister.get(Number(movement.cashRegisterId)) || []; list.push(movement); movementsByRegister.set(Number(movement.cashRegisterId), list); }
-    const cash: number[] = [], banks: number[] = [], warnings: string[] = [];
+    const accountBalanceAt = (account: any, cutoff: string): number => {
+      const eligible = (bankByAccount.get(Number(account.id)) || []).filter((tx: any) => (tx.tx_date || "") <= cutoff);
+      if (eligible.length) return number(eligible[eligible.length - 1].balanceAfter);
+      return number(account.initial_balance);
+    };
+    const cash: number[] = [], banks: number[] = [], other: number[] = [], warnings: string[] = [];
     for (let i = 0; i < months.length; i++) {
       const cutoff = monthEnds[i];
       let bankTotal = 0;
+      let vaultCashTotal = 0;
+      let otherTotal = 0;
       for (const account of accounts) {
-        if (String(account.type) !== "BANCO") continue;
-        const eligible = (bankByAccount.get(Number(account.id)) || []).filter((tx: any) => dateKey(tx.createdAt) <= cutoff);
-        if (eligible.length) bankTotal += number(eligible[eligible.length - 1].balanceAfter);
-        else bankTotal += number(account.initial_balance);
+        const type = String(account.type || "").toUpperCase();
+        if (type === "BANCO") bankTotal += accountBalanceAt(account, cutoff);
+        else if (type === "CAIXA_FISICO") vaultCashTotal += accountBalanceAt(account, cutoff);
+        else if (type === "MOBILE_MONEY" || type === "EWALLET") otherTotal += accountBalanceAt(account, cutoff);
       }
       banks.push(round2(bankTotal));
+      other.push(round2(otherTotal));
       const latestByUser = new Map<number, any>();
       for (const register of registers) if (dateKey(register.opening_date) <= cutoff) latestByUser.set(Number(register.userId), register);
-      let cashTotal = 0;
+      let cashTotal = vaultCashTotal;
       for (const register of latestByUser.values()) {
-        const closedAtCutoff = String(register.status) === "FECHADO" && register.closing_balance_calculated !== null && (!register.closing_time || dateKey(register.closing_time) <= cutoff);
+        const closedAtCutoff = String(register.status) === "FECHADO" && register.closing_balance_calculated !== null && (!register.closing_date || register.closing_date <= cutoff);
         if (closedAtCutoff) { cashTotal += number(register.closing_balance_calculated); continue; }
         // Base física do caixa: fundo de maneio contado na abertura
         // (counted_open — memorando); registos antigos guardavam-no em
         // opening_balance. O saldo inicial actual é sempre 0.
         let balance = number(register.counted_open ?? register.opening_balance);
         for (const movement of movementsByRegister.get(Number(register.id)) || []) {
-          if (String(movement.paymentMethod) !== "CASH" || dateKey(movement.createdAt) > cutoff) continue;
+          if (String(movement.paymentMethod) !== "CASH" || (movement.mov_date || "") > cutoff) continue;
           balance += String(movement.type) === "ENTRADA" ? number(movement.amount) : -number(movement.amount);
         }
         cashTotal += balance;
       }
       cash.push(round2(cashTotal));
-      if (i === 0 && accounts.some((account: any) => String(account.type) === "BANCO" && !(bankByAccount.get(Number(account.id)) || []).some((tx: any) => dateKey(tx.createdAt) <= cutoff))) warnings.push("Pelo menos uma conta bancária não tem extrato até ao fecho e usa initial_balance como saldo-base.");
+      if (i === 0 && accounts.some((account: any) => String(account.type) === "BANCO" && !(bankByAccount.get(Number(account.id)) || []).some((tx: any) => (tx.tx_date || "") <= cutoff))) warnings.push("Pelo menos uma conta bancária não tem extrato até ao fecho e usa initial_balance como saldo-base.");
     }
-    warnings.push("Outros Activos não têm ledger core classificável e ficam a zero; saldos de mobile money/e-wallet não são apresentados como Bancos.");
-    return { cash, banks, other: months.map(() => 0), warnings };
+    warnings.push("Outros Activos reflecte saldos de mobile money/e-wallet (M-Pesa, e-Mola); activos fixos ou não-tesouraria não têm ledger core classificável.");
+    return { cash, banks, other, warnings };
   }
 
   static async listFunding(companyId: number): Promise<any[]> {
@@ -412,7 +445,7 @@ export class ReporteBMMapperService {
       balances.set(Number(part.loanId), (balances.get(Number(part.loanId)) || 0) + remaining);
     }
     return loans.map((loan: any) => {
-      const states: Record<number, string> = { 0: "Pendente", 1: "Vigente", 2: "Rejeitado", 3: "Liquidado", "-1": "Rejeitado" };
+      const states: Record<number, string> = { 0: "Pendente", 1: "Vigente", 2: "Rejeitado", 3: "Liquidado", 4: "Abatido", "-1": "Rejeitado" };
       let disbursement = dateKey(loan.disbursementDate) || dateKey(loan.dateCreated);
       if (!loan.disbursementDate && loan.first_due_date) {
         const firstDue = new Date(`${dateKey(loan.first_due_date)}T00:00:00Z`);
@@ -420,7 +453,7 @@ export class ReporteBMMapperService {
         disbursement = firstDue.toISOString().slice(0, 10);
       }
       const rate = number(loan.interestRate);
-      return { ...loan, codigo: `CR-${loan.id}`, montante_capital: number(loan.amount), taxa_juro_mensal: rate * 100, prazo_meses: number(loan.numberOfInstallments), data_concessao: disbursement, sector_finalidade: resolveBmSector(loan.loanDescription || loan.customerProfession || loan.companyMainActivity), total_em_divida: round2(balances.get(Number(loan.id)) || 0), estado: states[Number(loan.status)] || "Pendente" };
+      return { ...loan, codigo: `CR-${loan.id}`, montante_capital: number(loan.amount), taxa_juro_mensal: rate * 100, prazo_meses: number(loan.numberOfInstallments), data_concessao: disbursement, sector_finalidade: resolveBmSector(loan.loanDescription || loan.customerProfession || loan.companyMainActivity), total_em_divida: Number(loan.status) === 4 ? 0 : round2(balances.get(Number(loan.id)) || 0), estado: states[Number(loan.status)] || "Pendente" };
     });
   }
 
@@ -483,7 +516,7 @@ export class ReporteBMMapperService {
     const today = new Date().toISOString().slice(0, 10);
     const core = await this.loadCore(companyId, "1900-01-01", today);
     const report = this.makeReport(core);
-    const active = core.loans.filter((state: LoanState) => state.capital + state.interest > 0.009);
+    const active = core.loans.filter((state: LoanState) => !state.isWrittenOffAsOfEnd && state.capital + state.interest > 0.009);
     const portfolio = report.volume.active.capital + report.volume.active.interest;
     const risk = report.volume.risk.capital + report.volume.risk.interest;
     const sectors: any = Object.fromEntries(MICRO_SECTORS.map((sector) => [sector, 0]));
